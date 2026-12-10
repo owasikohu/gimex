@@ -1,7 +1,21 @@
 # gimex
 
-Google 日本語入力の公式 Windows 版を専用 Wine prefix に導入し、64 ビット
-TSF テキストサービスの登録を調べるためのツールです。
+**Experimental Linux IME frontend for the official Windows version of Google Japanese Input, running through Wine.**
+
+gimex は、Google 日本語入力の公式 Windows 版に含まれる Converter を Wine 上で起動し、Linux の **Fcitx5** または **IBus** から利用するための実験的なプロジェクトです。公式 Converter と名前付きパイプ経由で通信するため、Google 製の実行ファイルや辞書は本リポジトリには含めません。利用者自身が公式 Windows 版インストーラを用意する必要があります。
+
+### 現在の機能
+
+- **Fcitx5:** ひらがな入力、未確定文字列、予測候補、候補選択、文節移動・長さ変更、確定・取消、直接入力への切り替え
+- **IBus:** ローマ字の未確定表示、候補一覧の表示・選択・確定（Fcitx5 版より機能は限定的）
+- **CLI:** 公式 Converter の動作確認（`gimex convert`）、セッション実行、Wine 環境の診断
+- **調査用:** Wine 上の 64 ビット TSF テキストサービス登録と互換性の診断
+
+### 対応状況と注意
+
+**Proof of Concept / Experimental:** 日常使用の安定性は保証していません。主な確認環境は Ubuntu 24.04 x86_64、X11、Wine 11.0 / 12.0-rc1 です。ネイティブ Wayland は未検証であり、Fcitx5 と IBus の対応範囲にも差があります。公式 Windows 版 Google 日本語入力の TSF を Wine 内の Windows アプリで直接使えるようにする機能は、Wine 側の互換性問題により未完成です。
+
+> **Unofficial project:** This project is not affiliated with, endorsed by, or supported by Google. Google Japanese Input is a trademark of Google LLC. No Google Japanese Input binaries, dictionaries, or installer files are distributed with this repository. Users must obtain the Windows installer from Google's official distribution source and comply with any applicable terms.
 
 ## ビルドと実行
 
