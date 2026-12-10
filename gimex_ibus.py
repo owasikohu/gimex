@@ -215,12 +215,12 @@ def run(prefix):
     factory = IBus.Factory.new(bus.get_connection())
     factory.add_engine(engine_name, Engine.__gtype__)
     component = IBus.Component.new(
-        "org.freedesktop.IBus.Gimex", "Google 日本語入力", "0.1", "BSD-3-Clause",
+        "org.freedesktop.IBus.Gimex", "Google 日本語入力", "0.1", "",
         "", "", "", ""
     )
     component.add_engine(IBus.EngineDesc.new(
         engine_name, "Google 日本語入力 (gimex)", "Google Converter via Wine",
-        "ja", "BSD-3-Clause", "", "", "default"
+        "ja", "", "", "", "default"
     ))
     if not bus.register_component(component):
         raise RuntimeError("IBus rejected the gimex component")
