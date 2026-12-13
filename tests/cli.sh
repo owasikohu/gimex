@@ -71,7 +71,7 @@ expect_failure() {
         exit 1
     fi
 }
-test "$("$cli" --version)" = "gimex 0.3.0"
+test "$("$cli" --version)" = "gimex 0.3.1"
 expect_failure "$cli" ibus
 expect_failure "$cli" setup --prefix "$HOME/.wine" --installer bogus
 expect_failure "$cli" convert 123

@@ -23,7 +23,7 @@ if [ -f /installer/google.msi ]; then
 fi
 gimex setup "$@"
 
-fcitx5 -d
+fcitx5 -d --disable=wayland,waylandim
 for _ in $(seq 1 50); do
     fcitx5-remote -s gimex && break
     sleep 0.2

@@ -162,15 +162,32 @@ static int call(const wchar_t *pipe, unsigned command, uint64_t session,
         length += size;
     }
     ULONGLONG start = GetTickCount64();
+    DWORD missing_delay = 5;
     for (;;)
     {
         if (CallNamedPipeW(pipe, request, length, response, capacity, &received, 3000))
         {
+            uint64_t error_code = 0;
             *reply = (struct bytes){response, received};
+            /* A successful pipe call can still report SESSION_FAILURE. */
+            if (!received || (field(*reply, 11, 0, &error_code, NULL) && error_code))
+            {
+                fputs("Converter session unavailable\n", stderr);
+                return 0;
+            }
             return 1;
         }
         DWORD error = GetLastError();
-        if (error != ERROR_PIPE_BUSY || GetTickCount64() - start >= 3000)
+        /* Wine may briefly have no pipe instance between requests. Only
+           retry open failures, never a broken pipe after a possible write. */
+        if (error == ERROR_FILE_NOT_FOUND && missing_delay <= 80 &&
+            GetTickCount64() - start < 250)
+        {
+            Sleep(missing_delay);
+            missing_delay *= 2;
+            continue;
+        }
+        if (error != ERROR_PIPE_BUSY || GetTickCount64() - start >= 2500)
         {
             fprintf(stderr, "Converter IPC command %u: Windows error %lu\n", command,
                     (unsigned long)error);
@@ -263,6 +280,8 @@ static int interactive(const wchar_t *pipe, uint64_t session)
         else if (sscanf(line, "select %d", &id) == 1)
             ok = call(pipe, 5, session, 4, 1, 7, (uint64_t)(int64_t)id,
                       response, sizeof(response), &reply);
+        else if (!strcmp(line, "reset\n"))
+            ok = call(pipe, 5, session, 4, 1, 10, 0, response, sizeof(response), &reply);
         else if (sscanf(line, "mode %u", &key) == 1 && key <= 5)
             ok = call(pipe, 5, session, 4, 1, key ? 22 : 23, key,
                       response, sizeof(response), &reply);
@@ -332,7 +351,11 @@ int wmain(int argc, wchar_t **argv)
         fputs("Converter did not create a session\n", stderr);
         return session_mode ? 2 : 1;
     }
-    if (!call(pipe, 5, session, 4, 1, 22, 1, response, sizeof(response), &reply)) goto done;
+    if (!call(pipe, 5, session, 4, 1, 22, 1, response, sizeof(response), &reply))
+    {
+        if (session_mode) status = 2; /* No greeting or input yet. */
+        goto done;
+    }
     if (session_mode)
     {
         status = interactive(pipe, session);

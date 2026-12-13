@@ -134,6 +134,10 @@ int main() try {
     require(events.commits.back() == "日本語", "wrong candidate committed");
     std::string launcher = std::getenv("GIMEX_LAUNCHER");
     std::ofstream(launcher + ".fail").close();
+    action("Reset");
+    type("u");
+    require(press(0xff0d), "Return rejected after reset");
+    waitFor([&] { return events.commits.back() == "う"; }, "reset relaunched Wine");
     capabilities(8);
     require(!press('a'), "password key intercepted");
     capabilities(normal);
@@ -146,14 +150,40 @@ int main() try {
     require(press(0xff0d), "Return rejected");
     waitFor([&] { return events.commits.back() == "い"; }, "reconnect failed");
 
+    auto disconnect = [&] {
+        capabilities(8);
+        require(!press('x'), "password key intercepted during recovery");
+        capabilities(normal);
+    };
+    std::ofstream(launcher + ".drop").close();
+    disconnect();
+    auto count = events.commits.size();
+    type("ai");
+    require(press(0xff0d), "queued Return rejected");
+    waitFor([&] { return events.commits.size() > count; }, "dropped session did not recover");
+    require(events.commits.back() == "あい" && events.commits.size() == count + 1 &&
+            events.forwarded.size() == 1, "replay lost or duplicated input");
+
+    std::filesystem::remove(launcher + ".retry");
+    disconnect();
+    events.preedits.clear();
+    type("a");
+    waitFor([&] { return seen("あ"); }, "missing preedit before second disconnect");
+    std::ofstream(launcher + ".fail").close();
+    require(press(0xff0d), "Return rejected before second disconnect");
+    waitFor([&] { return events.commits.back() == "あ"; }, "preedit lost on failed recovery");
+    std::filesystem::remove(launcher + ".fail");
+    std::filesystem::remove(launcher + ".drop");
     std::ofstream(launcher + ".delay").close();
-    action("Reset");
+    disconnect();
     type("x");
     g_usleep(150000);
     start = Clock::now();
     action("SetCursorRect", g_variant_new("(iiii)", 1, 1, 1, 1));
     require(Clock::now() - start < 200ms, "slow reply blocked Fcitx");
     waitFor([&] { return events.commits.back() == "x"; }, "delayed reply lost");
+    require(events.commits.size() == count + 3 && events.forwarded.size() == 1,
+            "duplicate commit or unexpected forwarded key");
     action("DestroyIC");
     g_dbus_connection_signal_unsubscribe(bus, subscription);
     g_object_unref(bus);

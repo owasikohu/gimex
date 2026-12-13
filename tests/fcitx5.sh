@@ -30,6 +30,25 @@ export GIMEX_LAUNCHER="$work/slow-start" GIMEX_TEST_CLI="$1"
 cat > "$GIMEX_LAUNCHER" <<'LAUNCH'
 #!/bin/sh
 if [ -f "$GIMEX_LAUNCHER.fail" ]; then exit 1; fi
+if [ -f "$GIMEX_LAUNCHER.drop" ]; then
+    echo ready
+    read -r request
+    test "$request" = "key 1 97 0" || exit 1
+    printf 'state 1 1 -1 2\nsegment 1 e38182\n'
+    if [ -f "$GIMEX_LAUNCHER.retry" ]; then echo 'candidate 0 e38182'; fi
+    echo .
+    read -r request
+    if [ ! -f "$GIMEX_LAUNCHER.retry" ]; then
+        touch "$GIMEX_LAUNCHER.retry"
+        exit 1
+    fi
+    test "$request" = "key 1 105 0" || exit 1
+    printf 'state 1 2 -1 2\nsegment 1 e38182e38184\n.\n'
+    read -r request
+    test "$request" = "key 3 5 0" || exit 1
+    printf 'state 1 0 -1 0\ncommit e38182e38184\n.\n'
+    exit 0
+fi
 if [ -f "$GIMEX_LAUNCHER.delay" ]; then
     echo ready
     read -r request

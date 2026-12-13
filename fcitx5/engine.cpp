@@ -68,7 +68,41 @@ public:
     std::deque<Request> pending;
     std::vector<int> candidates;
     int focus = -1;
-    bool composing = false;
+    // Only uncommitted commands belong to this context's recovery history.
+    std::vector<std::string> history;
+    std::string preedit, lastFrame, inFlight;
+    size_t replayed = 0;
+    uint64_t recoveryDeadline = 0;
+    int lastCursor = 0;
+    bool replayable = true, recovering = false, needsReset = false;
+    bool retryUsed = false;
+    std::unique_ptr<fcitx::EventSourceTime> retry;
+
+    void clearComposition() {
+        history.clear();
+        preedit.clear();
+        lastFrame.clear();
+        candidates.clear();
+        focus = -1;
+        replayable = true;
+    }
+
+    void remember(const std::string &text, const std::string &frame, bool safe) {
+        preedit = text;
+        if (text.empty()) {
+            history.clear();
+            lastFrame.clear();
+            replayable = true;
+        } else if (!safe || history.size() >= 128) {
+            history.clear();
+            lastFrame.clear();
+            replayable = false;
+        } else if (replayable) {
+            history.push_back(inFlight);
+            lastFrame = frame;
+        }
+    }
+
     bool ready = false;
     bool busy = false;
     std::unique_ptr<fcitx::EventSourceIO> reader;
@@ -109,9 +143,16 @@ public:
 
     void close() {
         pending.clear();
-        candidates.clear();
-        focus = -1;
-        ready = busy = composing = direct = false;
+        clearComposition();
+        direct = recovering = retryUsed = false;
+        if (retry) retry->setEnabled(false);
+        disconnect();
+    }
+
+    void disconnect() {
+        ready = busy = needsReset = false;
+        replayed = 0;
+        inFlight.clear();
         buffer.clear();
         if (reader) reader->setEnabled(false);
         if (timeout) timeout->setEnabled(false);
@@ -127,8 +168,10 @@ public:
         if (send(fd_, data.data(), data.size(), MSG_NOSIGNAL | MSG_DONTWAIT) !=
             static_cast<ssize_t>(data.size()))
             throw std::runtime_error("変換エンジンに送信できません");
+        inFlight = request;
         busy = true;
-        timeout->setNextInterval(3000000);
+        const uint64_t deadline = fcitx::now(CLOCK_MONOTONIC) + 3000000;
+        timeout->setTime(recovering ? std::min(deadline, recoveryDeadline) : deadline);
         timeout->setOneShot();
     }
 
@@ -197,6 +240,17 @@ public:
         : loop_(instance->eventLoop()), reaper_(loop_),
           factory_([this](fcitx::InputContext &) { return new Session(reaper_); }) {
         instance->inputContextManager().registerProperty("gimexSession", &factory_);
+        capabilityChange_ = instance->watchEvent(fcitx::EventType::InputContextCapabilityChanged,
+            fcitx::EventWatcherPhase::PreInputMethod, [this](fcitx::Event &event) {
+                auto *ic = static_cast<fcitx::CapabilityChangedEvent &>(event).inputContext();
+                if (!sensitive(ic)) return;
+                auto *session = ic->propertyFor(&factory_);
+                if (!session->preedit.empty() || !session->pending.empty()) {
+                    ic->inputPanel().reset();
+                    update(ic);
+                }
+                session->close();
+            });
     }
 
     void activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
@@ -215,7 +269,20 @@ public:
 
     void reset(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) override {
         auto *context = event.inputContext();
-        context->propertyFor(&factory_)->close();
+        auto *session = context->propertyFor(&factory_);
+        // Keep Wine warm. Clear the Converter context before the next key,
+        // never reusing a connection with an outstanding response.
+        if ((event.type() == fcitx::EventType::InputContextReset ||
+             event.type() == fcitx::EventType::InputContextFocusOut) &&
+            !sensitive(context) && session->ready && !session->direct &&
+            !session->recovering && !session->busy && session->pending.empty()) {
+            session->clearComposition();
+            session->retryUsed = false;
+            session->needsReset = true;
+            session->notice->setEnabled(false);
+        } else {
+            session->close();
+        }
         context->inputPanel().reset();
         update(context);
     }
@@ -238,19 +305,19 @@ public:
             if (session->direct && session->pending.empty()) return;
             if (!specialKey(sym) && fcitx::Key::keySymToUnicode(sym) < 32) return;
             // Return navigation to the application immediately outside composition.
-            if (session->pending.empty() && !session->composing && specialKey(sym) &&
+            if (session->pending.empty() && session->preedit.empty() && specialKey(sym) &&
                 sym != FcitxKey_space && sym != FcitxKey_Henkan && sym != FcitxKey_Muhenkan &&
                 sym != FcitxKey_Hiragana && sym != FcitxKey_Hiragana_Katakana) return;
         }
         if (session->pending.size() >= 128) {
-            failed(context, session, "入力待ちが上限に達しました");
+            fallback(context, session, "入力待ちが上限に達しました");
             return;
         }
         event.filterAndAccept();
         session->pending.push_back({key, {}});
         try {
             connect(context, session);
-            if (!session->ready && session->pending.size() == 1) {
+            if (!session->ready && !session->recovering && session->pending.size() == 1) {
                 session->notice->setNextInterval(150000);
                 session->notice->setOneShot();
             }
@@ -261,22 +328,64 @@ public:
     }
 
 private:
-    static void failed(fcitx::InputContext *context, Session *session, const char *reason) {
+    static void fallback(fcitx::InputContext *context, Session *session, const char *reason) {
         auto pending = std::move(session->pending);
+        auto text = std::move(session->preedit);
         session->close();
         if (sensitive(context) || !context->hasFocus()) return;
         showError(context, reason);
-        for (const auto &request : pending)
+        // Preserve what the user could see, even if the new Converter cannot
+        // reproduce it. A pending Return already meant "commit this text".
+        if (!text.empty()) {
+            context->commitString(text);
+            if (!pending.empty() && pending.front().key &&
+                specialKey(pending.front().key->sym()) == 5) pending.pop_front();
+        }
+        for (const auto &request : pending) {
+            if (sensitive(context) || !context->hasFocus()) break;
             if (request.key && request.key->sym() != FcitxKey_Zenkaku_Hankaku)
                 context->forwardKey(*request.key);
+        }
+    }
+
+    void failed(fcitx::InputContext *context, Session *session, const char *reason) {
+        if (!context->hasFocus() || sensitive(context) ||
+            (session->pending.empty() && session->preedit.empty())) {
+            session->close();
+            return;
+        }
+        if (!session->ready || session->retryUsed || !session->replayable || session->direct) {
+            fallback(context, session, reason);
+            return;
+        }
+        session->disconnect();
+        session->recovering = session->retryUsed = true;
+        session->recoveryDeadline = fcitx::now(CLOCK_MONOTONIC) + 5000000;
+        context->inputPanel().setAuxDown(fcitx::Text("再接続中…"));
+        update(context);
+        // Leave the failing reader/timeout callback before replacing it.
+        session->retry = loop_.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 50000,
+            1000, [this, context, session](auto *source, uint64_t) {
+                source->setEnabled(false);
+                if (!context->hasFocus() || sensitive(context)) {
+                    session->close();
+                    return true;
+                }
+                try {
+                    connect(context, session);
+                } catch (const std::exception &error) {
+                    fallback(context, session, error.what());
+                }
+                return true;
+            });
     }
 
     void connect(fcitx::InputContext *context, Session *session) {
-        if (session->connected()) return;
+        if (session->connected() || (session->retry && session->retry->isEnabled())) return;
         int fd = session->start();
         session->timeout = loop_.addTimeEvent(CLOCK_MONOTONIC,
-            fcitx::now(CLOCK_MONOTONIC) + 15000000, 1000,
-            [context, session](auto *, uint64_t) {
+            session->recovering ? session->recoveryDeadline : fcitx::now(CLOCK_MONOTONIC) + 15000000, 1000,
+            [this, context, session](auto *, uint64_t) {
                 failed(context, session, "変換エンジンが応答しません");
                 return true;
             });
@@ -324,10 +433,12 @@ private:
             session->ready = true;
             session->timeout->setEnabled(false);
             session->notice->setEnabled(false);
-            context->inputPanel().reset();
-            update(context);
+            if (session->history.empty()) {
+                context->inputPanel().reset();
+                update(context);
+            }
         } else {
-            if (!session->busy || session->pending.empty())
+            if (!session->busy)
                 throw std::runtime_error("予期しない変換応答です");
             const bool crlf = buffer.size() >= 2 && buffer[buffer.size() - 2] == '\r';
             const auto end = buffer.size() - (crlf ? 2 : 1);
@@ -335,26 +446,60 @@ private:
             session->timeout->setEnabled(false);
             session->busy = false;
             session->notice->setEnabled(false);
-            const auto request = session->pending.front();
-            bool consumed = show(context, session, buffer);
-            if (session->pending.empty()) return; // reset during commit
-            session->pending.pop_front();
-            if (request.key && request.key->sym() == FcitxKey_Zenkaku_Hankaku) {
-                session->direct = !session->direct;
-                session->notice->setNextInterval(1000000);
-                session->notice->setOneShot();
-                context->inputPanel().setAuxDown(fcitx::Text(session->direct ? "A　直接入力" : "あ　ひらがな"));
-                update(context);
-            } else if (request.key && !consumed) {
-                context->forwardKey(*request.key);
+            if (session->needsReset) {
+                if (!buffer.starts_with("state ") || buffer.find("segment ") != std::string::npos ||
+                    buffer.find("commit ") != std::string::npos)
+                    throw std::runtime_error("変換状態を初期化できません");
+                session->needsReset = false;
+            } else if (session->recovering && session->replayed < session->history.size()) {
+                // Never publish intermediate replies or replay a commit. If the
+                // selected candidate changed, keep the original visible text.
+                if (!buffer.starts_with("state 1 ") || buffer.find("commit ") != std::string::npos)
+                    throw std::runtime_error("未確定文字を復元できません");
+                if (++session->replayed == session->history.size()) {
+                    show(context, session, buffer, true);
+                    session->inFlight.clear();
+                    if (session->pending.empty()) session->recovering = false;
+                    // Keep the retry guard until a new key succeeds, even
+                    // if the replacement exits just after the last frame.
+                }
+            } else {
+                if (session->pending.empty()) throw std::runtime_error("予期しない変換応答です");
+                complete(context, session, buffer);
             }
         }
         buffer.clear();
         dispatch(context, session);
     }
 
+    void complete(fcitx::InputContext *context, Session *session, const std::string &buffer) {
+        const auto request = session->pending.front();
+        bool consumed = show(context, session, buffer);
+        if (session->pending.empty()) return; // reset during commit
+        session->pending.pop_front();
+        session->recovering = session->retryUsed = false;
+        session->inFlight.clear();
+        if (request.key && request.key->sym() == FcitxKey_Zenkaku_Hankaku) {
+            session->direct = !session->direct;
+            session->notice->setNextInterval(1000000);
+            session->notice->setOneShot();
+            context->inputPanel().setAuxDown(fcitx::Text(session->direct ? "A　直接入力" : "あ　ひらがな"));
+            update(context);
+        } else if (request.key && !consumed) {
+            context->forwardKey(*request.key);
+        }
+    }
+
     void dispatch(fcitx::InputContext *context, Session *session) {
         if (!session->ready || session->busy) return;
+        if (session->needsReset) {
+            session->writeCommand("reset");
+            return;
+        }
+        if (session->recovering && session->replayed < session->history.size()) {
+            session->writeCommand(session->history[session->replayed]);
+            return;
+        }
         while (!session->pending.empty()) {
             const auto &request = session->pending.front();
             if (!request.key) {
@@ -405,7 +550,8 @@ private:
         update(context);
     }
 
-    bool show(fcitx::InputContext *context, Session *session, const std::string &frame) {
+    bool show(fcitx::InputContext *context, Session *session, const std::string &frame,
+              bool restoring = false) {
         bool consumed = false;
         int cursor = 0, focus = -1, category = 0;
         std::string text, committed;
@@ -452,7 +598,19 @@ private:
         }
 
         if (!hasState) throw std::runtime_error("変換状態が不正です");
-        session->composing = !text.empty();
+        if (restoring) {
+            // Predictions vary with prior context. They may refresh as long as
+            // the composition matches and no selection depends on their IDs.
+            const bool selection = focus >= 0 || session->focus >= 0 ||
+                (!session->pending.empty() && !session->pending.front().key);
+            if (!committed.empty() || text != session->preedit || cursor != session->lastCursor ||
+                (selection && frame != session->lastFrame))
+                throw std::runtime_error("再接続後に変換結果が変わりました");
+            session->lastFrame = frame;
+        } else {
+            session->remember(text, frame, consumed && committed.empty());
+        }
+        session->lastCursor = cursor;
         session->focus = focus;
         if (!committed.empty()) {
             context->commitString(committed);
@@ -494,6 +652,7 @@ private:
     fcitx::EventLoop &loop_;
     ChildReaper reaper_;
     fcitx::FactoryFor<Session> factory_;
+    std::unique_ptr<fcitx::HandlerTableEntry<fcitx::EventHandler>> capabilityChange_;
 };
 
 class Factory : public fcitx::AddonFactory {
