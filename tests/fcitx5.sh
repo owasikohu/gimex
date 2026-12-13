@@ -1,11 +1,17 @@
 #!/bin/sh
 set -eu
 : "${GIMEX_PREFIX:?Set GIMEX_PREFIX to a working Wine prefix}"
-cd "$(dirname "$0")/.."
 work=$(mktemp -d)
-export XDG_CONFIG_HOME="$work/config"
-mkdir -p "$XDG_CONFIG_HOME/fcitx5"
-cat > "$XDG_CONFIG_HOME/fcitx5/profile" <<'EOF'
+export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
+export FCITX_ADDON_DIRS="$work/addon:${FCITX_ADDON_DIRS:-/usr/lib/$(gcc -print-multiarch)/fcitx5}"
+mkdir -p "$XDG_CONFIG_HOME/fcitx5" "$work/addon"
+for kind in addon inputmethod; do
+    dir="$XDG_DATA_HOME/fcitx5/$kind"
+    mkdir -p "$dir"
+    cp "$(dirname "$0")/../fcitx5/$kind.conf" "$dir/gimex.conf"
+done
+ln -s "$3" "$work/addon/libgimex.so"
+cat > "$XDG_CONFIG_HOME/fcitx5/profile" <<'PROFILE'
 [Groups/0]
 Name=Default
 Default Layout=us
@@ -19,20 +25,25 @@ Name=gimex
 
 [GroupOrder]
 0=Default
-EOF
-export GIMEX_LAUNCHER="$work/slow-start"
-export GIMEX_TEST_ROOT="$PWD"
-cat > "$GIMEX_LAUNCHER" <<'EOF'
+PROFILE
+export GIMEX_LAUNCHER="$work/slow-start" GIMEX_TEST_CLI="$1"
+cat > "$GIMEX_LAUNCHER" <<'LAUNCH'
 #!/bin/sh
-sleep 1
-if [ -f "$GIMEX_LAUNCHER.fail" ]; then
-    exit 1
+if [ -f "$GIMEX_LAUNCHER.fail" ]; then exit 1; fi
+if [ -f "$GIMEX_LAUNCHER.delay" ]; then
+    echo ready
+    read -r request
+    sleep 1
+    printf 'state 1 0 -1 0\ncommit 78\n.\n'
+    exit 0
 fi
-exec "$GIMEX_TEST_ROOT/gimex" "$@"
-EOF
+sleep 1
+exec "$GIMEX_TEST_CLI" "$@"
+LAUNCH
 chmod +x "$GIMEX_LAUNCHER"
+export FCITX_X11_USE_CLIENT_SIDE_UI=1
 fcitx5 --disable=wayland,waylandim >"$work/log" 2>&1 &
 daemon=$!
 trap 'kill "$daemon" 2>/dev/null || true; wait "$daemon" || true; rm -rf "$work"' EXIT
 gdbus wait --session --timeout 10 org.fcitx.Fcitx5
-/usr/bin/python3 tests/fcitx5_flow.py || { cat "$work/log"; exit 1; }
+"$2" || { cat "$work/log"; exit 1; }

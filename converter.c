@@ -182,7 +182,20 @@ static int call(const wchar_t *pipe, unsigned command, uint64_t session,
 
 static void hex(struct bytes value)
 {
-    for (size_t i = 0; i < value.size; ++i) printf("%02x", value.data[i]);
+    static const char digits[] = "0123456789abcdef";
+    char buf[1024];
+    while (value.size)
+    {
+        size_t n = value.size < sizeof(buf) / 2 ? value.size : sizeof(buf) / 2;
+        for (size_t i = 0; i < n; ++i)
+        {
+            buf[2 * i] = digits[value.data[i] >> 4];
+            buf[2 * i + 1] = digits[value.data[i] & 15];
+        }
+        fwrite(buf, 2, n, stdout);
+        value.data += n;
+        value.size -= n;
+    }
 }
 
 static void emit_state(struct bytes reply)
@@ -343,7 +356,7 @@ int wmain(int argc, wchar_t **argv)
                 if (!field(candidate, 1, 0, &id, NULL) ||
                     !field(candidate, 4, 2, NULL, &value)) continue;
                 ids[count++] = id;
-                for (size_t i = 0; i < value.size; ++i) printf("%02x", value.data[i]);
+                hex(value);
                 putchar('\n');
             }
         puts(".");

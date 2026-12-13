@@ -1,4 +1,5 @@
-/gimex-probe.exe
-/__pycache__/
-/gimex-converter.exe
 /build/
+/build-*/
+/gimex-probe.exe
+/gimex-converter.exe
+/__pycache__/

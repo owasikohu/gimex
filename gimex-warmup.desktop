@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=gimex Converter warmup
+Name[ja]=gimex 日本語入力の事前起動
+Exec=gimex warmup
+TryExec=gimex
+Terminal=false
