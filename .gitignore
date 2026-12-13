@@ -3,3 +3,7 @@
 /gimex-probe.exe
 /gimex-converter.exe
 /__pycache__/
+
+# 公式インストーラはコミットしない
+*.msi
+/GoogleJapaneseInput*.exe

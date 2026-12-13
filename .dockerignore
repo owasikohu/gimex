@@ -1,0 +1,6 @@
+.git
+/build/
+/build-*/
+# 公式インストーラをイメージに焼き込まない (起動時に bind mount する)
+*.msi
+*.exe

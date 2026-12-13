@@ -1,0 +1,19 @@
+# ./run.sh の代わりに docker compose でも起動できる。
+#   GIMEX_INSTALLER=/path/to/GoogleJapaneseInput64.msi docker compose up --build
+# 2回目以降は volume に導入済みなのでインストーラ指定は不要
+# (その場合も下の bind mount 先ファイルは存在する必要があるため、
+#  手軽さでは ./run.sh を推奨)。
+services:
+  gimex:
+    build: .
+    image: gimex-vnc
+    container_name: gimex-vnc
+    shm_size: 1g
+    ports:
+      - "127.0.0.1:${PORT:-6080}:6080"
+    volumes:
+      - gimex-data:/home/gimex/.local/share/gimex
+      - ${GIMEX_INSTALLER:-./GoogleJapaneseInput64.msi}:/installer/installer.msi:ro
+
+volumes:
+  gimex-data:
