@@ -21,7 +21,7 @@ using Args = std::vector<std::string>;
 using File = std::unique_ptr<FILE, int (*)(FILE *)>;
 
 constexpr char help[] = R"(gimex )" GIMEX_VERSION R"( — Fcitx5 用 Google 日本語入力
-  gimex setup [--installer FILE]      初回導入、導入済みなら接続確認
+  gimex setup [--installer FILE]      初回は公式 MSI を自動取得、導入済みなら接続確認
   gimex warmup                        Converter を事前起動
   gimex convert nihongo               ローマ字を変換
   gimex session                       Fcitx5 用の対話セッション
@@ -106,7 +106,7 @@ Options parse(int argc, char **argv) {
     if (opt.command == "run" && opt.positional.empty())
         throw std::runtime_error("gimex run -- PROGRAM [ARG...]");
     if (opt.command == "install" && opt.installer.empty())
-        throw std::runtime_error("--installer で公式 MSI または EXE を指定してください");
+        throw std::runtime_error("--installer で公式 MSI を指定してください");
     if (!installing && opt.command != "run" && opt.command != "session" &&
         opt.command != "convert" && opt.command != "warmup" && opt.command != "diagnose")
         throw std::runtime_error("コマンドを確認してください。gimex --help");
@@ -144,8 +144,8 @@ void install(const fs::path &prefix, const fs::path &source) {
     auto suffix = package.extension().string();
     std::transform(suffix.begin(), suffix.end(), suffix.begin(),
                    [](unsigned char ch) { return std::tolower(ch); });
-    if (!fs::is_regular_file(package) || (suffix != ".msi" && suffix != ".exe"))
-        throw std::runtime_error("公式 MSI または EXE を指定してください");
+    if (!fs::is_regular_file(package) || suffix != ".msi")
+        throw std::runtime_error("公式 MSI を指定してください");
 
     fs::create_directories(prefix);
     std::string pattern = (prefix / "gimex-install-XXXXXX").string();
@@ -168,10 +168,8 @@ void install(const fs::path &prefix, const fs::path &source) {
     stage("専用環境の初期化", {wine, "wineboot", "-u"});
     stage("Windows 10 の設定", {wine, "winecfg", "-v", "win10"});
     auto winPath = [log](const fs::path &p) { return capture({wine, "winepath", "-w", p}, log); };
-    Args args{wine, winPath(package)};
-    if (suffix == ".msi")
-        args = {wine, "msiexec", "/i", args.back(), "/qn", "/l*v", winPath(logs / "installer.log")};
-    stage("Google 日本語入力のインストール", args);
+    stage("Google 日本語入力のインストール",
+          {wine, "msiexec", "/i", winPath(package), "/qn", "/l*v", winPath(logs / "installer.log")});
 }
 
 int converter(const Options &opt) {
@@ -226,17 +224,14 @@ int main(int argc, char **argv) try {
         fail("Wine environment");
 
     bool setup = opt.command == "setup";
-    if (setup && findBroker(opt.prefix).empty() && opt.installer.empty()) {
-        if (!isatty(STDIN_FILENO))
-            throw std::runtime_error("gimex setup --installer FILE で公式 MSI を指定してください");
-        std::cerr << "公式 Google 日本語入力の MSI または EXE のパスを入力してください\n> ";
-        std::string path;
-        if (!std::getline(std::cin, path) || path.empty()) return 1;
-        opt.installer = path;
-    }
-    if (setup) std::cerr << "Wine prefix " << opt.prefix << '\n';
-    if (opt.command == "install" || (setup && findBroker(opt.prefix).empty()))
+    if (opt.command == "install" || (setup && findBroker(opt.prefix).empty())) {
+        if (opt.installer.empty())
+            return run({"/bin/sh", helper("download.sh"), fs::canonical("/proc/self/exe"), opt.prefix});
         install(opt.prefix, opt.installer);
+        // A new prefix can finish msiexec before Wine flushes the registry.
+        for (int i = 0; i < 100 && !fs::is_regular_file(opt.prefix / "system.reg"); ++i)
+            usleep(100000);
+    }
     if (!fs::is_regular_file(opt.prefix / "system.reg"))
         throw std::runtime_error("Wine 環境が未初期化です。gimex setup を実行してください");
     if (opt.command == "diagnose" || (opt.command == "install" && !opt.converterOnly))

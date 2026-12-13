@@ -40,6 +40,31 @@ case "$1" in
 esac
 MOCK
 chmod +x "$GIMEX_WINE"
+export PATH="$work:$PATH"
+cat > "$work/curl" <<'MOCK'
+#!/bin/sh
+set -eu
+echo fetch >> "$GIMEX_TEST_LOG"
+for url do :; done
+case "$url" in
+    *.yaml)
+        cat <<YAML
+PackageIdentifier: Google.JapaneseIME
+PackageVersion: 3.35.6350.0
+InstallerType: wix
+Installers:
+- Architecture: x86
+  InstallerUrl: https://example.org/x86.msi
+- Architecture: x64
+  InstallerUrl: https://${HOST_TEST:-dl.google.com}/release2/misc/test/GoogleJapaneseInput64-3.35.6350.0.msi
+  InstallerSha256: $(printf test | sha256sum | cut -c1-64)
+YAML
+        ;;
+    *.msi) printf '%s' "${MSI_TEST:-test}" ;;
+    *) exit 1 ;;
+esac
+MOCK
+chmod +x "$work/curl"
 expect_failure() {
     if "$@" >"$work/error" 2>&1; then
         echo "unexpected success: $*" >&2
@@ -51,7 +76,8 @@ expect_failure "$cli" ibus
 expect_failure "$cli" setup --prefix "$HOME/.wine" --installer bogus
 expect_failure "$cli" convert 123
 expect_failure "$cli" session
-expect_failure "$cli" setup </dev/null
+touch "$work/setup.exe"
+expect_failure "$cli" setup --installer "$work/setup.exe"
 test ! -e "$GIMEX_TEST_LOG"
 touch "$work/日本語 入力.MSI"
 "$cli" setup --installer "$work/日本語 入力.MSI"
@@ -62,3 +88,14 @@ test "$("$cli" session)" = ready
 test "$("$cli" convert --prefix "$GIMEX_PREFIX" nihongo)" = 日本語
 "$cli" run -- program 'a b'
 "$cli" diagnose && exit 1 || test "$?" -eq 9
+"$cli" setup
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 0
+export GIMEX_PREFIX="$work/auto"
+HOST_TEST=example.org expect_failure "$cli" setup
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 1
+MSI_TEST=corrupt expect_failure "$cli" setup
+test ! -e "$GIMEX_PREFIX"
+"$cli" setup
+"$cli" setup
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 5
+test "$(grep -c '^msiexec ' "$GIMEX_TEST_LOG")" = 2

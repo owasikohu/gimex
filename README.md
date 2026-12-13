@@ -2,44 +2,36 @@
 
 Linux の Fcitx5 から、Wine 上で動く公式 Windows 版 Google 日本語入力の Converter を使う実験的なフロントエンドです。対象は x86_64 Linux の X11 環境です。
 
-v0.3 は Fcitx5 専用です。CLI、Wine 管理、アドオン、統合テストを C++17 にまとめ、Windows 側の IPC クライアントと診断ツールには C を使っています。Python は不要です。IBus を使う場合は [v0.2](https://github.com/owasikohu/gimex/tree/v0.2) を参照してください。
+v0.3 は Fcitx5 専用です。CLI、Wine 管理、アドオン、統合テストを C++20 にまとめ、Windows 側の IPC クライアントと診断ツールには C を使っています。Python は不要です。IBus を使う場合は [v0.2](https://github.com/owasikohu/gimex/tree/v0.2) を参照してください。
 
-Google とは関係のない非公式プロジェクトです。Google 製の実行ファイル、辞書、インストーラは同梱しません。利用者自身で [Google の公式配布元](https://www.google.co.jp/intl/ja/ime/) から入手し、適用される利用規約に従ってください。
+Google とは関係のない非公式プロジェクトです。Google 製の実行ファイル、辞書、インストーラは同梱しません。[Google の利用規約](https://www.google.co.jp/intl/ja/ime/)を確認してから導入してください。
+
+## インストーラの取得
+
+通常版と Docker 版は初回に同じ処理を実行します。[WinGet の YAML](https://github.com/microsoft/winget-pkgs/blob/master/manifests/g/Google/JapaneseIME/3.35.6350.0/Google.JapaneseIME.installer.yaml) から動作確認済みの **3.35.6350.0 (x64)** の URL と SHA-256 を読み、Google の `dl.google.com` から MSI を取得します。ハッシュが一致した場合のみ導入し、一時ファイルは終了時に削除します。最新版への自動更新は行いません。
+
+手元の公式 MSI を指定するとダウンロードと WinGet 照合を省略します。オンラインインストーラの EXE は Wine 11 で異常終了したため対象外です。
 
 ## Docker + ブラウザ (noVNC) で試す
 
-ホストに Fcitx5 や Wine を入れずに、コンテナ内のデスクトップをブラウザで開いて入力を試せます。公式インストーラはイメージに含めず、起動時に読み取り専用で渡します。
-
-[公式サイト](https://www.google.co.jp/intl/ja/ime/)で配布されるのは `GoogleJapaneseInputSetup.exe` (オンラインインストーラ) で、Wine では終了することがあります。そのため Google 公式サーバ (dl.google.com) 上の 64 ビット MSI を使います。利用規約は公式サイトで確認してください。
+x86_64 の Docker と Compose v2 を使います。ホストへの Wine や Fcitx5 の導入は不要です。
 
 ```sh
 git clone https://github.com/owasikohu/gimex.git
 cd gimex
-./run.sh --download   # 公式 MSI (動作確認済み 3.35.6350.0) を取得して起動
-# 手元に MSI がある場合: ./run.sh /path/to/GoogleJapaneseInput64-3.35.6350.0.msi
+./run.sh
 ```
 
-ビルドと初回インストールが終わったら、表示される URL (既定は `http://localhost:6080/vnc.html?autoconnect=true&resize=scale`) をブラウザで開きます。テキストエディタが開いた状態で gimex が有効になっているので、`nihongo` → Space → Enter をそのまま試せます。Ctrl+C で終了します。
+手動なら最後の行を `./run.sh "/path/to/GoogleJapaneseInput64-3.35.6350.0.msi"` に置き換えます。MSI は読み取り専用でマウントします。自動導入は `docker compose up --build` でも実行できます。
 
-- MSI をリポジトリ直下に置けば `./run.sh` だけで自動検出します。
-- インストール先の Wine prefix は Docker volume `gimex-data` に残るため、2回目以降はインストーラ指定なしで起動できます。最初からやり直す場合は `docker volume rm gimex-data` してください。
-- ポートは `PORT=6081 ./run.sh` のように変更できます。VNC にはパスワードがないため、ポートは localhost にのみ公開します。外部に公開しないでください。
-- `docker compose` でも起動できます: `GIMEX_INSTALLER=/path/to/GoogleJapaneseInput64-3.35.6350.0.msi docker compose up --build`
+ターミナルに「準備完了」と表示されたら [noVNC](http://localhost:6080/vnc.html?autoconnect=true&resize=scale) を開き、エディタで `nihongo` → Space → Enter を試します。Ctrl+C で終了し、次回は `./run.sh` で Docker ボリューム `gimex-data` の導入済み環境を再利用します。
 
-素の docker コマンドでは次のとおりです。
-
-```sh
-docker build -t gimex-vnc .
-docker run --rm --shm-size=1g -p 127.0.0.1:6080:6080 \
-  -v gimex-data:/home/gimex/.local/share/gimex \
-  -v /path/to/GoogleJapaneseInput64-3.35.6350.0.msi:/installer/installer.msi:ro \
-  gimex-vnc
-```
+ポートは `PORT=6081 ./run.sh` で変更できます。VNC はパスワードなしのため localhost 以外には公開しないでください。
 
 ## deb で導入する
 
-1. X11 デスクトップで Fcitx5 が利用できるようにし、**Wine 11 以降の新 WoW64** と公式 Windows 版インストーラを用意します。Wine はパッケージと別に用意してください。確認した組み合わせは Wine 11.0 と 64 ビット MSI 3.35.6350.0 です。配布用 EXE は Wine で終了することがあるため、64 ビット MSI を推奨します。
-2. deb があるディレクトリで次を実行します。初回の `gimex setup` はインストーラのパスを尋ねます。Wine の初期化とインストールは一般ユーザーで行います。
+1. X11 デスクトップで Fcitx5 と **Wine 11 以降の新 WoW64** を用意します。
+2. deb があるディレクトリで次を実行します。`gimex setup` は一般ユーザーで実行します。手動なら `gimex setup --installer "/path/to/input.msi"` を使います。
 
 ```sh
 sudo apt install ./gimex_0.3.0_amd64.deb
@@ -99,7 +91,7 @@ install -Dm644 /usr/share/gimex/gimex-warmup.desktop \
 
 ## ソースからビルド
 
-Debian 系 x86_64 向けの例です。CMake 3.20 以降、C++17、Fcitx5 開発ファイル、MinGW-w64 を使用します。
+Debian 系 x86_64 向けの例です。CMake 3.20 以降、C++20、Fcitx5 開発ファイル、MinGW-w64 を使用します。自動取得には curl、CA 証明書、awk、sha256sum が必要です。
 
 ```sh
 sudo apt install cmake g++ make gcc-mingw-w64-x86-64 dpkg-dev \
