@@ -121,7 +121,7 @@ static DWORD encode(unsigned char *out, uint64_t value)
     return size;
 }
 
-static int call(const wchar_t *pipe, unsigned command, uint64_t session,
+static int send_command(int omit_suggestions, const wchar_t *pipe, unsigned command, uint64_t session,
                 unsigned nested_field, unsigned key_field, unsigned key, uint64_t argument,
                 unsigned char *response, DWORD capacity, struct bytes *reply)
 {
@@ -161,6 +161,11 @@ static int call(const wchar_t *pipe, unsigned command, uint64_t session,
         memcpy(request + length, nested, size);
         length += size;
     }
+    if (omit_suggestions)
+    {
+        request[length++] = 14 * 8; /* Input.request_suggestion */
+        request[length++] = 0;
+    }
     ULONGLONG start = GetTickCount64();
     DWORD missing_delay = 5;
     for (;;)
@@ -196,6 +201,8 @@ static int call(const wchar_t *pipe, unsigned command, uint64_t session,
         Sleep(20);
     }
 }
+
+#define call(...) send_command(0, __VA_ARGS__)
 
 static void hex(struct bytes value)
 {
@@ -261,36 +268,192 @@ static void emit_state(struct bytes reply)
     fflush(stdout);
 }
 
-static int interactive(const wchar_t *pipe, uint64_t session)
+enum { RESPONSE_SIZE = 65536, HISTORY_LIMIT = 128 };
+
+struct action {
+    unsigned command, nested, type, key;
+    uint64_t argument;
+};
+
+static int parse_action(const char *line, struct action *a)
 {
-    unsigned char response[65536];
-    struct bytes reply;
-    char line[128];
     unsigned type, key, modifiers;
     int id;
+    if (sscanf(line, "key %u %u %u", &type, &key, &modifiers) == 3 &&
+        (type == 1 || type == 3) && key <= 0x10ffff && modifiers <= 7)
+        *a = (struct action){3, 3, type, key, modifiers};
+    else if (sscanf(line, "select %d", &id) == 1)
+        *a = (struct action){5, 4, 1, 7, (uint64_t)(int64_t)id};
+    else if (!strcmp(line, "reset\n"))
+        *a = (struct action){5, 4, 1, 10, 0};
+    else if (sscanf(line, "mode %u", &key) == 1 && key <= 5)
+        *a = (struct action){5, 4, 1, key ? 22 : 23, key};
+    else return 0;
+    return 1;
+}
 
+static int begin_session(const wchar_t *pipe, uint64_t *session)
+{
+    unsigned char response[RESPONSE_SIZE];
+    struct bytes reply;
+    *session = 0;
+    return call(pipe, 1, 0, 0, 0, 0, 0, response, sizeof(response), &reply) &&
+           field(reply, 1, 0, session, NULL) && *session &&
+           call(pipe, 5, *session, 4, 1, 22, 1, response, sizeof(response), &reply);
+}
+
+static int end_session(const wchar_t *pipe, uint64_t *session)
+{
+    unsigned char response[RESPONSE_SIZE];
+    struct bytes reply;
+    if (!*session) return 1;
+    uint64_t id = *session;
+    *session = 0;
+    return call(pipe, 2, id, 0, 0, 0, 0, response, sizeof(response), &reply);
+}
+
+static int same_field(struct bytes a, struct bytes b, unsigned number)
+{
+    struct bytes x = {0}, y = {0};
+    return field(a, number, 2, NULL, &x) == field(b, number, 2, NULL, &y) &&
+           x.size == y.size && (!x.size || !memcmp(x.data, y.data, x.size));
+}
+
+/* With Wine 11 and 3.35.6350.0, an active session at the 15 s cleanup
+   can shut down the entire Converter. session.ipc is written on startup.
+   Use its age once, then use monotonic time to schedule a short break. */
+enum { CLEANUP_MS = 15000, LEAD_MS = 180, TAIL_MS = 100 };
+
+static ULONGLONG next_cleanup(FILETIME written)
+{
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER a = {.LowPart = now.dwLowDateTime, .HighPart = now.dwHighDateTime};
+    ULARGE_INTEGER b = {.LowPart = written.dwLowDateTime, .HighPart = written.dwHighDateTime};
+    ULONGLONG age = a.QuadPart >= b.QuadPart ? (a.QuadPart - b.QuadPart) / 10000 : 0;
+    return GetTickCount64() + CLEANUP_MS - age % CLEANUP_MS;
+}
+
+struct lease {
+    const wchar_t *pipe;
+    uint64_t *session;
+};
+
+static VOID CALLBACK release_idle(PVOID data, BOOLEAN fired)
+{
+    (void)fired;
+    struct lease *lease = data;
+    // Refresh an empty session occasionally while an input client is open.
+    // An otherwise idle server can also expire after 60 seconds.
+    if (!*lease->session) begin_session(lease->pipe, lease->session);
+    end_session(lease->pipe, lease->session);
+}
+
+static int interactive(const wchar_t *pipe, uint64_t *session, FILETIME written)
+{
+    struct lease lease = {pipe, session};
+    HANDLE timer = NULL;
+    ULONGLONG cleanup = next_cleanup(written);
+    int replayable = 1;
+    unsigned char response[RESPONSE_SIZE], snapshot[RESPONSE_SIZE];
+    struct bytes reply, previous = {snapshot, 0};
+    struct action history[HISTORY_LIMIT], action;
+    size_t count = 0;
+    char line[128];
+
+    if (!end_session(pipe, session)) return 2;
     puts("ready");
     fflush(stdout);
-    while (fgets(line, sizeof(line), stdin))
+    for (;;)
     {
-        int ok;
-        if (sscanf(line, "key %u %u %u", &type, &key, &modifiers) == 3 &&
-            (type == 1 || type == 3) && key <= 0x10ffff && modifiers <= 7)
-            ok = call(pipe, 3, session, 3, type, key, modifiers, response, sizeof(response), &reply);
-        else if (sscanf(line, "select %d", &id) == 1)
-            ok = call(pipe, 5, session, 4, 1, 7, (uint64_t)(int64_t)id,
-                      response, sizeof(response), &reply);
-        else if (!strcmp(line, "reset\n"))
-            ok = call(pipe, 5, session, 4, 1, 10, 0, response, sizeof(response), &reply);
-        else if (sscanf(line, "mode %u", &key) == 1 && key <= 5)
-            ok = call(pipe, 5, session, 4, 1, key ? 22 : 23, key,
-                      response, sizeof(response), &reply);
+        ULONGLONG now = GetTickCount64();
+        if (replayable)
+        {
+            if (*session && now + LEAD_MS >= cleanup) end_session(pipe, session);
+            // With no composition, refresh well away from the next cleanup.
+            ULONGLONG due = *session ? cleanup - LEAD_MS : cleanup + 5000;
+            if (!CreateTimerQueueTimer(&timer, NULL, release_idle, &lease,
+                                       (DWORD)(due > now ? due - now : 0),
+                                       2 * CLEANUP_MS, WT_EXECUTEDEFAULT))
+            {
+                timer = NULL;
+                end_session(pipe, session);
+            }
+        }
+        char *input = fgets(line, sizeof(line), stdin);
+        // Join the callback before accessing session, including on EOF.
+        if (timer)
+        {
+            DeleteTimerQueueTimer(NULL, timer, INVALID_HANDLE_VALUE);
+            timer = NULL;
+        }
+        if (!input) return 0;
+        if (!parse_action(line, &action)) return 1;
+
+        now = GetTickCount64();
+        while (now >= cleanup + TAIL_MS) cleanup += CLEANUP_MS;
+        if (replayable && now + LEAD_MS >= cleanup)
+        {
+            end_session(pipe, session);
+            now = GetTickCount64();
+            if (now + 25 >= cleanup && now < cleanup + TAIL_MS)
+            {
+                Sleep((DWORD)(cleanup + TAIL_MS - now));
+                cleanup += CLEANUP_MS;
+            }
+        }
+        if (action.command == 5 && action.key == 10) count = 0; // reset
+        int restore = !*session;
+        if (restore && !begin_session(pipe, session)) return 1;
+        for (size_t i = restore ? 0 : count; i <= count; ++i)
+        {
+            struct action a = i == count ? action : history[i];
+            int intermediate = i + 1 < count && a.command == 3 && a.type == 1;
+            if (!send_command(intermediate, pipe, a.command, *session, a.nested,
+                              a.type, a.key, a.argument, response, sizeof(response), &reply))
+                return 1;
+            if (i == count) break;
+            struct bytes result;
+            if (field(reply, 4, 2, NULL, &result)) return 1;
+            if (i + 1 == count)
+            {
+                struct bytes list;
+                uint64_t focus;
+                int selected = field(previous, 14, 2, NULL, &list) && field(list, 1, 0, &focus, NULL);
+                if (!same_field(previous, reply, 5) ||
+                    ((selected || (action.command == 5 && action.key == 7)) &&
+                     !same_field(previous, reply, 14))) return 1;
+            }
+        }
+
+        struct bytes preedit, result;
+        int composing = field(reply, 5, 2, NULL, &preedit);
+        int committed = field(reply, 4, 2, NULL, &result);
+        if (!composing)
+        {
+            count = 0;
+            replayable = 1;
+            end_session(pipe, session);
+        }
         else
-            return 1;
-        if (!ok) return 1;
+        {
+            // Never replay a partial commit. A new letter may both finalize
+            // the previous conversion and start an independent composition.
+            if (committed && action.command == 3 && action.type == 1)
+            {
+                count = 0;
+                replayable = 1;
+            }
+            else if (committed || count == HISTORY_LIMIT) replayable = 0;
+            if (replayable)
+            {
+                history[count++] = action;
+                memcpy(snapshot, reply.data, reply.size);
+                previous.size = reply.size;
+            }
+        }
         emit_state(reply);
     }
-    return 0;
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -325,6 +488,8 @@ int wmain(int argc, wchar_t **argv)
                 (unsigned long)GetLastError());
         return 1;
     }
+    FILETIME written = {0};
+    GetFileTime(file, NULL, NULL, &written);
     BOOL read = ReadFile(file, record, sizeof(record), &length, NULL);
     CloseHandle(file);
     if (!read || !field((struct bytes){record, length}, 1, 2, NULL, &key) ||
@@ -345,20 +510,14 @@ int wmain(int argc, wchar_t **argv)
     for (size_t i = 0; i < key.size; ++i) pipe[offset + i] = key.data[i];
     wcscpy(pipe + offset + key.size, L".session");
 
-    if (!call(pipe, 1, 0, 0, 0, 0, 0, response, sizeof(response), &reply) ||
-        !field(reply, 1, 0, &session, NULL) || !session)
+    if (!begin_session(pipe, &session))
     {
-        fputs("Converter did not create a session\n", stderr);
+        end_session(pipe, &session);
         return session_mode ? 2 : 1;
-    }
-    if (!call(pipe, 5, session, 4, 1, 22, 1, response, sizeof(response), &reply))
-    {
-        if (session_mode) status = 2; /* No greeting or input yet. */
-        goto done;
     }
     if (session_mode)
     {
-        status = interactive(pipe, session);
+        status = interactive(pipe, &session, written);
         goto done;
     }
     for (const wchar_t *keycode = argv[1]; *keycode; ++keycode)
@@ -405,6 +564,6 @@ int wmain(int argc, wchar_t **argv)
     else fputs("Converter did not return committed text\n", stderr);
 
 done:
-    call(pipe, 2, session, 0, 0, 0, 0, response, sizeof(response), &reply);
+    end_session(pipe, &session);
     return status;
 }

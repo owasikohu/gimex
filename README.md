@@ -1,4 +1,4 @@
-# gimex v0.3.1
+# gimex v0.3.2
 
 Linux の Fcitx5 から、Wine 上で動く公式 Windows 版 Google 日本語入力の Converter を使う実験的なフロントエンドです。対象は x86_64 Linux の X11 環境です。
 
@@ -34,7 +34,7 @@ cd gimex
 2. deb があるディレクトリで次を実行します。`gimex setup` は一般ユーザーで実行します。手動なら `gimex setup --installer "/path/to/input.msi"` を使います。
 
 ```sh
-sudo apt install ./gimex_0.3.1_amd64.deb
+sudo apt install ./gimex_0.3.2_amd64.deb
 gimex setup
 ```
 
@@ -87,7 +87,13 @@ install -Dm644 /usr/share/gimex/gimex-warmup.desktop \
 
 表示方向や装飾は Fcitx5 のテーマとアプリに依存します。予測段階の数字は通常入力です。Ctrl、Alt、Super のショートカットと、パスワード・機密欄として通知された入力はアプリに渡します。
 
-### v0.3.1 の接続と復旧
+### v0.3.2 の接続と復旧
+
+Wine 11 と Google 日本語入力 3.35.6350.0 の組み合わせでは、セッションが残っていると約15秒ごとの定期処理で Converter が終了することがあります。v0.3.2 では Wine 側のクライアントを残し、確定や取消で未確定文字がなくなった時点で Converter のセッションを解放します。
+
+入力が続いている場合は `session.ipc` の更新時刻から定期処理のタイミングを推定し、直前にセッションを解放します。画面の未確定文字は残し、次のキーを処理する前に未確定の操作だけを再現します。候補を選択中なら一覧も照合します。入力量が多いときや処理の境目では遅延が残ります。境目に重なったキーは最大125ミリ秒の待機に加えて復元処理がかかります。
+
+この回避策は推定時刻に依存します。時刻がずれた場合、未確定の操作が128件を超えた場合、一部の文節を確定した場合などは、従来の再接続処理が必要になることがあります。
 
 入力欄ごとに最大128件のキーを順番に処理します。初回接続の上限は15秒、通常の変換応答は3秒です。起動に150ミリ秒以上かかった場合だけ「日本語入力を起動中…」を表示します。応答待ちがない通常のリセットでは Wine を再起動せず、次の入力前に変換状態を初期化します。
 
@@ -108,7 +114,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
 (cd build && cpack -G DEB)
-sudo apt install ./build/gimex_0.3.1_amd64.deb
+sudo apt install ./build/gimex_0.3.2_amd64.deb
 ```
 
 インストール前に `build/bin/gimex --help` を実行できます。CLI は同じツリーの `libexec/gimex` にある補助プログラムを使います。別の MinGW コンパイラは `-DMINGW_CC=/path/to/compiler` で指定できます。
@@ -137,6 +143,8 @@ cmake -S . -B build -DGIMEX_INTEGRATION_TESTS=ON
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
 ```
+
+`cleanup` テストでは同じ `gimex session` で入力途中と F7 変換後に各16秒待ち、「ニホンゴ」を一度だけ確定できることを確認します。
 
 Xvfb と独立した D-Bus セッションでビルド直後のアドオンを読み込み、起動遅延、フォーカス移動、未確定文字、予測・変換パネル、数字選択、F7、パスワード欄、リセット時の接続再利用、切断後の再入力と二重確定の防止、変換処理中の応答性を検査します。
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(gimex VERSION 0.3.1 LANGUAGES CXX)
+project(gimex VERSION 0.3.2 LANGUAGES CXX)
 include(GNUInstallDirs)
 set(CMAKE_INSTALL_DEFAULT_DIRECTORY_PERMISSIONS
     OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
@@ -58,6 +58,8 @@ if(GIMEX_INTEGRATION_TESTS)
         sh "${CMAKE_SOURCE_DIR}/tests/fcitx5.sh" $<TARGET_FILE:gimex>
         $<TARGET_FILE:fcitx5_flow> $<TARGET_FILE:fcitx5-gimex>)
     set_tests_properties(fcitx5 PROPERTIES TIMEOUT 75)
+    add_test(NAME cleanup COMMAND xvfb-run -a bash "${CMAKE_SOURCE_DIR}/tests/cleanup.sh" $<TARGET_FILE:gimex>)
+    set_tests_properties(cleanup PROPERTIES TIMEOUT 65)
 endif()
 
 # Configure with -DCMAKE_INSTALL_PREFIX=/usr for the system package.
