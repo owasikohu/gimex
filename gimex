@@ -12,6 +12,7 @@ import tempfile
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version="gimex 0.2.0")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("install", "diagnose", "convert", "session", "ibus", "run"):
         command = commands.add_parser(name)

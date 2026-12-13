@@ -63,6 +63,25 @@ class Session : public fcitx::InputContextProperty {
 public:
     explicit Session(ChildReaper &reaper) : reaper_(reaper) {}
     bool direct = false;
+    std::vector<fcitx::Key> pending;
+    std::unique_ptr<fcitx::EventSourceTime> startup;
+    Clock::time_point deadline;
+
+    bool ready() {
+        if (ready_) return true;
+        char data[16];
+        auto n = recv(fd_, data, sizeof(data), MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EINTR)) return false;
+        if (n <= 0) throw std::runtime_error("Converter disconnected");
+        buffer_.append(data, static_cast<size_t>(n));
+        if (buffer_.size() > 7) throw std::runtime_error("invalid gimex greeting");
+        if (buffer_.back() != '\n') return false;
+        if (buffer_ != "ready\n" && buffer_ != "ready\r\n")
+            throw std::runtime_error("invalid gimex greeting");
+        buffer_.clear();
+        ready_ = true;
+        return true;
+    }
 
     ~Session() override { close(); }
 
@@ -106,6 +125,8 @@ public:
     }
 
     void close() {
+        pending.clear();
+        if (startup) startup->setEnabled(false);
         if (fd_ < 0) return;
         ::close(fd_);
         fd_ = -1;
@@ -116,12 +137,8 @@ public:
     }
 
     std::vector<std::string> command(const std::string &request) {
-        start();
-        const auto deadline = Clock::now() + std::chrono::seconds(8);
-        if (!ready_) {
-            if (line(deadline) != "ready") throw std::runtime_error("invalid gimex greeting");
-            ready_ = true;
-        }
+        if (!ready_) throw std::runtime_error("Converter unavailable");
+        const auto deadline = Clock::now() + std::chrono::milliseconds(400);
         const std::string data = request + "\n";
         if (send(fd_, data.data(), data.size(), MSG_NOSIGNAL) != static_cast<ssize_t>(data.size()))
             throw std::runtime_error("cannot write to Converter");
@@ -223,7 +240,7 @@ unsigned specialKey(fcitx::KeySym sym) {
 class Engine : public fcitx::InputMethodEngine {
 public:
     explicit Engine(fcitx::Instance *instance)
-        : reaper_(instance->eventLoop()),
+        : loop_(instance->eventLoop()), reaper_(loop_),
           factory_([this](fcitx::InputContext &) { return new Session(reaper_); }) {
         instance->inputContextManager().registerProperty("gimexSession", &factory_);
     }
@@ -251,12 +268,86 @@ public:
 
     void keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event) override {
         auto *context = event.inputContext();
-        if (event.isRelease() || sensitive(context)) return;
+        if (event.isRelease()) return;
+        if (sensitive(context)) {
+            context->propertyFor(&factory_)->close();
+            return;
+        }
         auto key = event.rawKey();
-        if (key.states().test(fcitx::KeyState::Super) || key.states().test(fcitx::KeyState::Meta) ||
+        if (key.states().test(fcitx::KeyState::Alt) || key.states().test(fcitx::KeyState::Ctrl) ||
+            key.states().test(fcitx::KeyState::Super) || key.states().test(fcitx::KeyState::Meta) ||
             key.states().test(fcitx::KeyState::Hyper)) return;
 
         auto *session = context->propertyFor(&factory_);
+        if (session->direct && key.sym() != FcitxKey_Zenkaku_Hankaku) return;
+        if (key.sym() != FcitxKey_Zenkaku_Hankaku && !specialKey(key.sym()) &&
+            fcitx::Key::keySymToUnicode(key.sym()) < 32) return;
+        try {
+            session->start();
+            if (!session->pending.empty() || !session->ready()) {
+                if (session->pending.size() >= 128)
+                    throw std::runtime_error("Converter startup queue full");
+                session->pending.push_back(key);
+                if (session->pending.size() == 1) waitForStartup(context, session);
+                event.filterAndAccept();
+                return;
+            }
+        } catch (const std::exception &error) {
+            startupFailed(context, session, error.what());
+            return;
+        }
+        dispatch(context, session, event);
+    }
+
+private:
+    void startupFailed(fcitx::InputContext *context, Session *session, const char *reason) {
+        auto pending = std::move(session->pending);
+        session->close();
+        showError(context, reason);
+        for (const auto &key : pending) context->forwardKey(key);
+    }
+
+    void waitForStartup(fcitx::InputContext *context, Session *session) {
+        context->inputPanel().setAuxDown(fcitx::Text("日本語入力を起動中…"));
+        update(context);
+        session->deadline = Clock::now() + std::chrono::seconds(15);
+        // The input context owns the session and its timer. Reset cancels both.
+        session->startup = loop_.addTimeEvent(CLOCK_MONOTONIC,
+            fcitx::now(CLOCK_MONOTONIC) + 10000, 1000,
+            [this, context, session](fcitx::EventSourceTime *source, uint64_t) {
+                source->setEnabled(false);
+                if (sensitive(context) || !context->hasFocus()) {
+                    session->close();
+                    context->inputPanel().reset();
+                    update(context);
+                    return true;
+                }
+                try {
+                    if (!session->ready()) {
+                        if (Clock::now() >= session->deadline)
+                            throw std::runtime_error("Converter startup timed out");
+                        source->setNextInterval(10000);
+                        source->setOneShot();
+                        return true;
+                    }
+                } catch (const std::exception &error) {
+                    startupFailed(context, session, error.what());
+                    return true;
+                }
+                context->inputPanel().reset();
+                update(context);
+                auto pending = std::exchange(session->pending, {});
+                for (auto &key : pending) {
+                    fcitx::KeyEvent event(context, key);
+                    dispatch(context, session, event);
+                    if (!event.accepted()) context->forwardKey(key);
+                }
+                return true;
+            });
+    }
+
+    void dispatch(fcitx::InputContext *context, Session *session, fcitx::KeyEvent &event) {
+        auto key = event.rawKey();
         if (key.sym() == FcitxKey_Zenkaku_Hankaku) {
             const bool direct = !session->direct;
             if (send(context, direct ? "mode 0" : "mode 1")) session->direct = direct;
@@ -268,9 +359,7 @@ public:
         const unsigned special = specialKey(key.sym());
         const unsigned code = special ? special : fcitx::Key::keySymToUnicode(key.sym());
         if (!code || (!special && code < 32)) return;
-        const unsigned modifiers = (key.states().test(fcitx::KeyState::Ctrl) ? 1 : 0) |
-                                   (key.states().test(fcitx::KeyState::Alt) ? 2 : 0) |
-                                   (key.states().test(fcitx::KeyState::Shift) ? 4 : 0);
+        const unsigned modifiers = key.states().test(fcitx::KeyState::Shift) ? 4 : 0;
         if (!modifiers && key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9) {
             auto list = context->inputPanel().candidateList();
             // Number keys select from a conversion list. During prediction the keys
@@ -289,7 +378,6 @@ public:
         if (send(context, request)) event.filterAndAccept();
     }
 
-private:
     static bool sensitive(fcitx::InputContext *context) {
         return context->capabilityFlags().testAny(fcitx::CapabilityFlag::PasswordOrSensitive);
     }
@@ -379,6 +467,7 @@ private:
         return consumed;
     }
 
+    fcitx::EventLoop &loop_;
     ChildReaper reaper_;
     fcitx::FactoryFor<Session> factory_;
 };

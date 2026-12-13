@@ -1,9 +1,10 @@
 """IBus candidate window and application text input backed by gimex."""
 
 import os
-from pathlib import Path
+import socket
 import subprocess
-import threading
+from collections import deque
+from pathlib import Path
 
 
 def run(prefix):
@@ -19,193 +20,240 @@ def run(prefix):
     launcher = Path(__file__).resolve().with_name("gimex")
     engine_name = "gimex"
 
+    # KeyEvent.SpecialKey values used by the Windows Converter.
+    special = {
+        IBus.KEY_space: 4, IBus.KEY_Return: 5, IBus.KEY_KP_Enter: 5,
+        IBus.KEY_Left: 6, IBus.KEY_Right: 7, IBus.KEY_Up: 8, IBus.KEY_Down: 9,
+        IBus.KEY_Escape: 10, IBus.KEY_Delete: 11, IBus.KEY_BackSpace: 12,
+        IBus.KEY_Henkan: 13, IBus.KEY_Muhenkan: 14, IBus.KEY_Hiragana: 15,
+        IBus.KEY_Home: 16, IBus.KEY_End: 17, IBus.KEY_Tab: 18,
+        IBus.KEY_ISO_Left_Tab: 18, IBus.KEY_Page_Up: 31, IBus.KEY_Page_Down: 32,
+        **{IBus.KEY_F1 + i: 19 + i for i in range(12)},
+    }
+    shift = IBus.ModifierType.SHIFT_MASK
+    bypass = (IBus.ModifierType.RELEASE_MASK | IBus.ModifierType.CONTROL_MASK |
+              IBus.ModifierType.MOD1_MASK | IBus.ModifierType.SUPER_MASK |
+              IBus.ModifierType.META_MASK | IBus.ModifierType.HYPER_MASK)
+
     class Engine(IBus.Engine):
         def __init__(self, **kwargs):
             super().__init__(**kwargs)
-            self.reading = ""
-            self.conversion = None
-            self.pending = None
+            self.channel = None
+            self.watch = self.timer = 0
+            self.pending = deque()
+            self.private = self.direct = False
             self.lookup = IBus.LookupTable.new(9, 0, True, True)
+            self.ids = []
+            self.focus = -1
+            self.composing = False
 
-        def show_reading(self):
-            self.update_preedit_text(
-                IBus.Text.new_from_string(self.reading), len(self.reading), bool(self.reading)
-            )
+        def start(self):
+            parent, child = socket.socketpair()
+            self.channel = parent
+            with child:
+                process = subprocess.Popen(
+                    [str(launcher), "session", "--prefix", str(prefix)],
+                    stdin=child, stdout=child,
+                )
 
-        def release_process(self, process):
-            process.stdin.close()
-            process.stdout.close()
-
-            def reap(_pid, status):
+            def reap(pid, status):
                 process.returncode = os.waitstatus_to_exitcode(status)
 
             GLib.child_watch_add(process.pid, reap)
+            parent.setblocking(False)
+            self.buffer = bytearray()
+            self.ready = self.busy = False
+            self.watch = GLib.io_add_watch(
+                parent.fileno(), GLib.PRIORITY_DEFAULT,
+                GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.receive,
+            )
+            self.arm_timeout(15000)
+            self.update_auxiliary_text(IBus.Text.new_from_string("日本語入力を起動中…"), True)
 
-        def close_conversion(self):
-            self.pending = None
-            if self.conversion:
-                self.release_process(self.conversion)
-                self.conversion = None
-            self.lookup.clear()
-            self.hide_lookup_table()
+        def arm_timeout(self, milliseconds):
+            if self.timer:
+                GLib.source_remove(self.timer)
+            self.timer = GLib.timeout_add(milliseconds, self.timeout) if milliseconds else 0
+
+        def timeout(self):
+            self.timer = 0
+            self.failed()
+            return False
 
         def do_reset(self):
-            self.close_conversion()
-            self.reading = ""
+            self.arm_timeout(0)
+            if self.watch:
+                GLib.source_remove(self.watch)
+                self.watch = 0
+            if self.channel:
+                self.channel.close()
+                self.channel = None
+            self.pending.clear()
+            self.ids.clear()
+            self.focus = -1
+            self.composing = False
+            self.hide_lookup_table()
             self.hide_preedit_text()
             self.hide_auxiliary_text()
 
-        def do_focus_out(self):
+        do_focus_out = do_disable = do_reset
+
+        def do_destroy(self):
             self.do_reset()
+            super().do_destroy()
 
-        def do_disable(self):
+        def do_set_content_type(self, purpose, hints):
+            self.private = (purpose in (IBus.InputPurpose.PASSWORD, IBus.InputPurpose.PIN)
+                            or bool(hints & IBus.InputHints.PRIVATE))
+            if self.private:
+                self.do_reset()
+
+        def failed(self):
+            keys = list(self.pending)
             self.do_reset()
+            self.update_auxiliary_text(IBus.Text.new_from_string(
+                "変換に接続できません。次の入力で再接続します"), True)
+            for key in keys:
+                if isinstance(key, tuple):
+                    self.forward_key_event(*key)
 
-        def show_candidates(self):
-            self.close_conversion()
-            token, reading = object(), self.reading
-            self.pending = token
-            self.update_auxiliary_text(IBus.Text.new_from_string("変換中…"), True)
-
-            def load():
-                process = None
-                candidates = []
-                try:
-                    process = subprocess.Popen(
-                        [str(launcher), "convert", "--prefix", str(prefix), "--select", reading],
-                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8"
-                    )
-                    try:
-                        for line in process.stdout:
-                            line = line.rstrip("\n")
-                            if line == ".":
-                                break
-                            candidates.append(bytes.fromhex(line).decode("utf-8"))
-                        else:
-                            candidates = []
-                    except (OSError, ValueError):
-                        candidates = []
-                except OSError:
-                    pass
-                GLib.idle_add(self.show_loaded, token, process, candidates)
-
-            threading.Thread(target=load, daemon=True).start()
-
-        def show_loaded(self, token, process, candidates):
-            if self.pending is not token:
-                if process:
-                    self.release_process(process)
-                return
-            self.pending = None
-            if not candidates:
-                if process:
-                    self.release_process(process)
-                self.update_auxiliary_text(
-                    IBus.Text.new_from_string("Google 日本語入力の候補を取得できません"), True
-                )
-                return
-            self.conversion = process
-            for candidate in candidates:
-                self.lookup.append_candidate(IBus.Text.new_from_string(candidate))
-            self.hide_auxiliary_text()
-            self.update_lookup_table(self.lookup, True)
-
-        def choose(self, index):
+        def enqueue(self, key):
+            self.pending.append(key)
             try:
-                self.conversion.stdin.write(f"{index}\n")
-                self.conversion.stdin.flush()
-                result = self.conversion.stdout.readline().rstrip("\n")
-                if not result:
-                    raise RuntimeError("変換結果がありません")
-            except (OSError, RuntimeError):
-                self.close_conversion()
-                self.update_auxiliary_text(
-                    IBus.Text.new_from_string("候補を確定できません"), True
-                )
+                if not self.channel:
+                    self.start()
+                if len(self.pending) > 128:
+                    self.failed()
+                else:
+                    self.dispatch()
+            except OSError:
+                self.failed()
+
+        def dispatch(self):
+            if not self.ready or self.busy or not self.pending:
                 return
-            self.do_reset()
-            self.commit_text(IBus.Text.new_from_string(result))
+            # Resolve numbers only after the preceding Space/arrow reply.
+            key = self.pending[0]
+            if isinstance(key, str):
+                request = key
+            else:
+                sym, _, state = key
+                index = self.focus // 9 * 9 + sym - IBus.KEY_1
+                if (self.focus >= 0 and not state & shift and IBus.KEY_1 <= sym <= IBus.KEY_9
+                        and index < len(self.ids)):
+                    request = f"select {self.ids[index]}"
+                else:
+                    code = special.get(sym, sym)
+                    request = f"key {3 if sym in special else 1} {code} {4 if state & shift else 0}"
+            self.channel.sendall((request + "\n").encode("ascii"))
+            self.busy = True
+            self.arm_timeout(3000)
 
-        def move_candidate(self, move):
-            if self.conversion:
-                move()
-                self.update_lookup_table(self.lookup, True)
+        def receive(self, fd, condition):
+            try:
+                data = self.channel.recv(65536)
+                if not data:
+                    raise EOFError
+                self.buffer.extend(data)
+                if len(self.buffer) > 524288:
+                    raise ValueError
+                if not self.ready and b"\n" in self.buffer:
+                    greeting, _, self.buffer = self.buffer.partition(b"\n")
+                    if greeting.rstrip() != b"ready":
+                        raise ValueError
+                    self.ready = True
+                    self.arm_timeout(0)
+                    self.hide_auxiliary_text()
+                    self.dispatch()
+                if self.busy and self.buffer.endswith((b"\n.\r\n", b"\n.\n")):
+                    rows = self.buffer.decode("ascii").splitlines()
+                    self.buffer.clear()
+                    self.arm_timeout(0)
+                    self.display(rows[:-1])
+                    self.busy = False
+                    self.dispatch()
+                return True
+            except (OSError, EOFError, ValueError, IndexError):
+                self.watch = 0
+                self.failed()
+                return False
 
-        def do_page_up(self):
-            self.move_candidate(self.lookup.page_up)
-
-        def do_page_down(self):
-            self.move_candidate(self.lookup.page_down)
-
-        def do_cursor_up(self):
-            self.move_candidate(self.lookup.cursor_up)
-
-        def do_cursor_down(self):
-            self.move_candidate(self.lookup.cursor_down)
+        def display(self, rows):
+            name, consumed, cursor, focus, _ = rows[0].split()
+            if name != "state":
+                raise ValueError
+            self.focus = int(focus)
+            self.ids.clear()
+            self.lookup.clear()
+            text = ""
+            commit = ""
+            highlights = []
+            for row in rows[1:]:
+                fields = row.split()
+                value = bytes.fromhex(fields[-1]).decode()
+                if fields[0] == "segment":
+                    if fields[1] == "2":
+                        highlights.append((len(text), len(text) + len(value)))
+                    text += value
+                elif fields[0] == "commit":
+                    commit += value
+                elif fields[0] == "candidate":
+                    self.ids.append(int(fields[1]))
+                    self.lookup.append_candidate(IBus.Text.new_from_string(value))
+            preedit = IBus.Text.new_from_string(text)
+            preedit.append_attribute(IBus.AttrType.UNDERLINE, IBus.AttrUnderline.SINGLE, 0, len(text))
+            for begin, end in highlights:
+                preedit.append_attribute(IBus.AttrType.UNDERLINE, IBus.AttrUnderline.DOUBLE, begin, end)
+            self.composing = bool(text)
+            key = self.pending.popleft()
+            if commit:
+                self.commit_text(IBus.Text.new_from_string(commit))
+            self.update_preedit_text(preedit, min(int(cursor), len(text)), bool(text))
+            self.lookup.set_cursor_visible(0 <= self.focus < len(self.ids))
+            if 0 <= self.focus < len(self.ids):
+                self.lookup.set_cursor_pos(self.focus)
+            self.update_lookup_table(self.lookup, bool(self.ids))
+            if consumed == "0" and not commit and isinstance(key, tuple):
+                self.forward_key_event(*key)
 
         def do_candidate_clicked(self, index, button, state):
-            if self.conversion and button == 1:
-                cursor = self.lookup.get_cursor_pos()
-                page = self.lookup.get_page_size()
-                absolute = cursor - cursor % page + index
-                if absolute < self.lookup.get_number_of_candidates():
-                    self.choose(absolute)
+            absolute = max(self.focus, 0) // 9 * 9 + index
+            if button == 1 and not self.pending and absolute < len(self.ids):
+                self.enqueue(f"select {self.ids[absolute]}")
+
+        def navigate(self, code):
+            if self.ids:
+                self.enqueue(f"key 3 {code} 0")
+
+        def do_page_up(self):
+            self.navigate(31)
+
+        def do_page_down(self):
+            self.navigate(32)
+
+        def do_cursor_up(self):
+            self.navigate(8)
+
+        def do_cursor_down(self):
+            self.navigate(9)
 
         def do_process_key_event(self, keyval, keycode, state):
-            modifiers = (IBus.ModifierType.RELEASE_MASK | IBus.ModifierType.CONTROL_MASK |
-                         IBus.ModifierType.MOD1_MASK | IBus.ModifierType.SUPER_MASK)
-            if state & modifiers:
+            if self.private or state & bypass:
                 return False
-            if self.pending:
-                if keyval in (IBus.KEY_space, IBus.KEY_Return, IBus.KEY_KP_Enter,
-                              IBus.KEY_Up, IBus.KEY_Down, IBus.KEY_Page_Up, IBus.KEY_Page_Down):
-                    return True
-                self.pending = None
-                self.hide_auxiliary_text()
-                if keyval == IBus.KEY_Escape:
-                    return True
-            if self.conversion:
-                navigation = {
-                    IBus.KEY_Up: self.lookup.cursor_up,
-                    IBus.KEY_Down: self.lookup.cursor_down,
-                    IBus.KEY_space: self.lookup.cursor_down,
-                    IBus.KEY_Page_Up: self.lookup.page_up,
-                    IBus.KEY_Page_Down: self.lookup.page_down,
-                }
-                if keyval in navigation:
-                    self.move_candidate(navigation[keyval])
-                    return True
-                if keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter):
-                    self.choose(self.lookup.get_cursor_pos())
-                    return True
-                if keyval == IBus.KEY_Escape:
-                    self.close_conversion()
-                    return True
-                if IBus.KEY_1 <= keyval <= IBus.KEY_9:
-                    self.do_candidate_clicked(keyval - IBus.KEY_1, 1, state)
-                    return True
-                self.close_conversion()
-            if IBus.KEY_a <= keyval <= IBus.KEY_z:
-                if len(self.reading) < 64:
-                    self.reading += chr(keyval)
-                    self.show_reading()
+            if keyval == IBus.KEY_Zenkaku_Hankaku:
+                self.direct = not self.direct
+                if self.channel:
+                    self.enqueue("mode 0" if self.direct else "mode 1")
+                else:
+                    self.hide_auxiliary_text()
                 return True
-            if not self.reading:
+            if self.direct:
                 return False
-            if keyval == IBus.KEY_space:
-                self.show_candidates()
-                return True
-            if keyval == IBus.KEY_BackSpace:
-                self.reading = self.reading[:-1]
-                self.show_reading()
-                return True
-            if keyval == IBus.KEY_Escape:
-                self.do_reset()
-                return True
-            text = self.reading
-            self.do_reset()
-            self.commit_text(IBus.Text.new_from_string(text))
-            return keyval in (IBus.KEY_Return, IBus.KEY_KP_Enter)
+            if not 32 <= keyval <= 126:
+                if keyval not in special or not (self.composing or self.pending):
+                    return False
+            self.enqueue((keyval, keycode, state))
+            return True
 
     bus = IBus.Bus.new()
     if not bus.is_connected():
@@ -215,7 +263,7 @@ def run(prefix):
     factory = IBus.Factory.new(bus.get_connection())
     factory.add_engine(engine_name, Engine.__gtype__)
     component = IBus.Component.new(
-        "org.freedesktop.IBus.Gimex", "Google 日本語入力", "0.1", "",
+        "org.freedesktop.IBus.Gimex", "Google 日本語入力", "0.2.0", "",
         "", "", "", ""
     )
     component.add_engine(IBus.EngineDesc.new(

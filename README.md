@@ -1,4 +1,4 @@
-# gimex
+# gimex v0.2.0
 
 **Experimental Linux IME frontend for the official Windows version of Google Japanese Input, running through Wine.**
 
@@ -7,9 +7,33 @@ gimex は、Google 日本語入力の公式 Windows 版に含まれる Converter
 ### 現在の機能
 
 - **Fcitx5:** ひらがな入力、未確定文字列、予測候補、候補選択、文節移動・長さ変更、確定・取消、直接入力への切り替え
-- **IBus:** ローマ字の未確定表示、候補一覧の表示・選択・確定（Fcitx5 版より機能は限定的）
+- **IBus:** ひらがなの未確定表示、予測、文節変換、候補選択、確定・取消、直接入力
 - **CLI:** 公式 Converter の動作確認（`gimex convert`）、セッション実行、Wine 環境の診断
 - **調査用:** Wine 上の 64 ビット TSF テキストサービス登録と互換性の診断
+
+### v0.2 の推奨経路
+
+Linux アプリでは **Fcitx5 → gimex session → Wine 11 → Google 日本語入力の公式 Converter** を使います。
+IBus を利用中のデスクトップでは IBus 版でも同じセッションを使えます。入力フレームワークはどちらか一方を選んでください。
+Windows アプリの TSF 登録はこの経路には不要です。
+
+両フロントエンドで初回起動中に「日本語入力を起動中…」を表示し、最大128件の入力を順番に処理します。
+起動待ちは最大15秒です。入力欄を離れると待機中の操作と未確定の入力を破棄します。
+起動に失敗すると待機中のキーはアプリに渡され、次の入力で再接続を試みます。
+アプリがパスワード欄や機密入力欄として通知した場合は変換を行いません。
+
+| 操作 | キー |
+| --- | --- |
+| ひらがなを入力して変換 | `nihongo` → 「にほんご」 → Space |
+| 候補の移動・確定 | Space、上下、Page Up/Down、Enter |
+| 表示中のページから選択 | 変換中の 1〜9 またはクリック |
+| 文節の移動・長さ変更 | 左右、Shift＋左右 |
+| ひらがな・全角カタカナに変換 | F6・F7 |
+| 変換を戻す・入力を取り消す | Escape、もう一度 Escape |
+| 直接入力との切替 | 半角／全角 |
+
+予測表示中の数字は入力として扱います。候補の順番は学習履歴で変わります。
+Ctrl、Alt、Super を使うショートカットはアプリ側に渡します。
 
 ### 対応状況と注意
 
@@ -27,15 +51,17 @@ Make、x86_64 向け MinGW-w64 が必要です。Wine の実行ファイルは
 ```sh
 make
 prefix="$HOME/.local/share/gimex/wine"
-./gimex install --prefix "$prefix" --installer /path/to/GoogleJapaneseInput64.msi
-./gimex diagnose --prefix "$prefix"
-./gimex run --prefix "$prefix" -- notepad.exe
+./gimex install --converter-only --prefix "$prefix" --installer /path/to/GoogleJapaneseInput64.msi
+./gimex convert --prefix "$prefix" nihongo
 ```
+
+64 ビット MSI 3.35.6350.0 で確認しました。上の `--converter-only` は実際に変換を行って導入を確認します。
+Windows アプリ向けに TSF を調べる場合は `./gimex diagnose --prefix "$prefix"` を使います。
 
 `install` は prefix を Windows 10 に設定し、MSI または EXE を実行します。
 prefix 内の `gimex-install-*` に Wine の版、インストーラ名、SHA-256、
 終了コードを保存します。MSI の場合は詳細ログも保存します。
-終了コードが 0 の場合も診断を実行し、Google の COM クラスをロードでき、
+`--converter-only` を省略すると、終了コードが 0 の場合も診断を実行し、Google の COM クラスをロードでき、
 日本語 TSF プロファイルが存在して有効である場合に成功を返します。
 診断は入力先アプリのスレッドでの有効化や文字変換までは検査しません。
 
@@ -104,11 +130,7 @@ prefix="$HOME/.local/share/gimex/wine"
 `nihongo` と打って Space を押すと、公式 Converter の候補が表示されます。
 上下キー・Space・Page Up/Down で移動し、Enter・数字キー・マウスで確定できます。
 Escape で候補を閉じ、もう一度押すと入力を取り消します。
-Wine の起動中は、候補欄の代わりに「変換中…」が表示されます。
-
-候補を開く前の未確定表示はローマ字です。対象アプリが IBus に接続している
-必要があります。現在の受け入れ試験は X11 上の IBus 入力コンテキストを使用し、
-Wayland、Windows アプリ内の TSF、連文節の編集は対象外です。
+IBus では GLib のイベントループで応答を順番に処理します。変換中に Enter を続けて押しても、変換結果を受け取ってから確定します。
 
 ## Fcitx5
 
@@ -156,3 +178,18 @@ XIM アプリには `XMODIFIERS=@im=fcitx` を指定します。WSLg で
 現在の対応範囲は入力、予測、文節変換、候補選択、確定と取消です。
 選択済みテキストの再変換、Linux 向け辞書編集画面、Linux 向け設定画面は
 未実装です。ネイティブ Wayland の入力経路は未検証です。
+
+## 入力の統合テスト
+
+公式 Converter を導入済みのテスト用 prefix を指定してください。候補を確定するので変換履歴に影響します。
+Xvfb、xauth、dbus-run-session、python3-gi と各フロントエンドの依存パッケージを使います。
+Fcitx5 はビルド・インストール後、上記の `FCITX_ADDON_DIRS` も設定してください。
+
+```sh
+export GIMEX_PREFIX="$prefix"
+xvfb-run -a dbus-run-session -- sh tests/fcitx5.sh
+xvfb-run -a dbus-run-session -- sh tests/ibus.sh
+```
+
+Fcitx5 は起動を1秒遅らせ、入力受付・フォーカス移動・未確定表示・F7・確定・パスワード欄・起動失敗時のキー転送と再接続を検査します。
+IBus は入力リセット、数字による候補選択、F6/F7、確定・取消、直接入力、パスワード欄を検査します。
