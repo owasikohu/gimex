@@ -8,12 +8,15 @@ Google とは関係のない非公式プロジェクトです。Google 製の実
 
 ## Docker + ブラウザ (noVNC) で試す
 
-ホストに Fcitx5 や Wine を入れずに、コンテナ内のデスクトップをブラウザで開いて入力を試せます。公式インストーラはイメージに含めず、起動時に読み取り専用で渡します。64 ビット MSI を[公式配布元](https://www.google.co.jp/intl/ja/ime/)から入手してください。
+ホストに Fcitx5 や Wine を入れずに、コンテナ内のデスクトップをブラウザで開いて入力を試せます。公式インストーラはイメージに含めず、起動時に読み取り専用で渡します。
+
+[公式サイト](https://www.google.co.jp/intl/ja/ime/)で配布されるのは `GoogleJapaneseInputSetup.exe` (オンラインインストーラ) で、Wine では終了することがあります。そのため Google 公式サーバ (dl.google.com) 上の 64 ビット MSI を使います。利用規約は公式サイトで確認してください。
 
 ```sh
 git clone https://github.com/owasikohu/gimex.git
 cd gimex
-./run.sh /path/to/GoogleJapaneseInput64.msi
+./run.sh --download   # 公式 MSI (動作確認済み 3.35.6350.0) を取得して起動
+# 手元に MSI がある場合: ./run.sh /path/to/GoogleJapaneseInput64-3.35.6350.0.msi
 ```
 
 ビルドと初回インストールが終わったら、表示される URL (既定は `http://localhost:6080/vnc.html?autoconnect=true&resize=scale`) をブラウザで開きます。テキストエディタが開いた状態で gimex が有効になっているので、`nihongo` → Space → Enter をそのまま試せます。Ctrl+C で終了します。
@@ -21,7 +24,7 @@ cd gimex
 - MSI をリポジトリ直下に置けば `./run.sh` だけで自動検出します。
 - インストール先の Wine prefix は Docker volume `gimex-data` に残るため、2回目以降はインストーラ指定なしで起動できます。最初からやり直す場合は `docker volume rm gimex-data` してください。
 - ポートは `PORT=6081 ./run.sh` のように変更できます。VNC にはパスワードがないため、ポートは localhost にのみ公開します。外部に公開しないでください。
-- `docker compose` でも起動できます: `GIMEX_INSTALLER=/path/to/GoogleJapaneseInput64.msi docker compose up --build`
+- `docker compose` でも起動できます: `GIMEX_INSTALLER=/path/to/GoogleJapaneseInput64-3.35.6350.0.msi docker compose up --build`
 
 素の docker コマンドでは次のとおりです。
 
@@ -29,7 +32,7 @@ cd gimex
 docker build -t gimex-vnc .
 docker run --rm --shm-size=1g -p 127.0.0.1:6080:6080 \
   -v gimex-data:/home/gimex/.local/share/gimex \
-  -v /path/to/GoogleJapaneseInput64.msi:/installer/installer.msi:ro \
+  -v /path/to/GoogleJapaneseInput64-3.35.6350.0.msi:/installer/installer.msi:ro \
   gimex-vnc
 ```
 
@@ -51,7 +54,7 @@ gimex setup
 ### セットアップと事前起動
 
 ```sh
-gimex setup --installer "/path/to/GoogleJapaneseInput64.msi"
+gimex setup --installer "/path/to/GoogleJapaneseInput64-3.35.6350.0.msi"
 gimex convert nihongo
 gimex warmup
 ```

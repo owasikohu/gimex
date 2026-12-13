@@ -56,10 +56,10 @@ elif [ -n "$installer" ]; then
     fi
 else
     {
-        echo "公式 Google 日本語入力のインストーラが渡されていません。"
-        echo "https://www.google.co.jp/intl/ja/ime/ から 64 ビット MSI を入手し、"
+        echo "公式 Google 日本語入力の MSI が渡されていません。"
         echo "次のように起動し直してください:"
-        echo "  ./run.sh /path/to/GoogleJapaneseInput64.msi"
+        echo "  ./run.sh --download"
+        echo "  ./run.sh /path/to/GoogleJapaneseInput64-3.35.6350.0.msi"
     } | tee -a "$setup_log"
 fi
 
