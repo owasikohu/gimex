@@ -4,12 +4,8 @@ set -eu
 work=$(mktemp -d)
 export XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
 export FCITX_ADDON_DIRS="$work/addon:${FCITX_ADDON_DIRS:-/usr/lib/$(gcc -print-multiarch)/fcitx5}"
-mkdir -p "$XDG_CONFIG_HOME/fcitx5" "$work/addon"
-for kind in addon inputmethod; do
-    dir="$XDG_DATA_HOME/fcitx5/$kind"
-    mkdir -p "$dir"
-    cp "$(dirname "$0")/../fcitx5/$kind.conf" "$dir/gimex.conf"
-done
+mkdir -p "$XDG_CONFIG_HOME/fcitx5" "$XDG_DATA_HOME" "$work/addon"
+ln -s "$4" "$XDG_DATA_HOME/fcitx5"
 ln -s "$3" "$work/addon/libgimex.so"
 cat > "$XDG_CONFIG_HOME/fcitx5/profile" <<'PROFILE'
 [Groups/0]

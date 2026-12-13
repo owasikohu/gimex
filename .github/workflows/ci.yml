@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix \
+            libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev
+      - name: Build and test
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build --parallel 2
+          ctest --test-dir build --output-on-failure
+      - name: Package and check installed files
+        working-directory: build
+        run: |
+          cpack -G DEB
+          dpkg-deb -x gimex_*_amd64.deb unpacked
+          cmp ../LICENSE unpacked/usr/share/doc/gimex/copyright
+          test -f unpacked/usr/lib/x86_64-linux-gnu/fcitx5/libgimex.so
+          unpacked/usr/bin/gimex --version
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gimex-amd64
+          path: build/gimex_*_amd64.deb
+          if-no-files-found: error
+
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check Compose and build the demo
+        run: |
+          docker compose config --quiet
+          docker compose build
+          docker compose run --rm --entrypoint gimex gimex --version

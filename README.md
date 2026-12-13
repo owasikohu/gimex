@@ -1,10 +1,10 @@
-# gimex v0.3.2
+# gimex
 
 Linux の Fcitx5 から、Wine 上で動く公式 Windows 版 Google 日本語入力の Converter を使う実験的なフロントエンドです。対象は x86_64 Linux の X11 環境です。
 
-v0.3 は Fcitx5 専用です。CLI、Wine 管理、アドオン、統合テストを C++20 にまとめ、Windows 側の IPC クライアントと診断ツールには C を使っています。Python は不要です。IBus を使う場合は [v0.2](https://github.com/owasikohu/gimex/tree/v0.2) を参照してください。
+IBus を使う場合は [v0.2](https://github.com/owasikohu/gimex/tree/v0.2) を参照してください。
 
-Google とは関係のない非公式プロジェクトです。Google 製の実行ファイル、辞書、インストーラは同梱しません。[Google の利用規約](https://www.google.co.jp/intl/ja/ime/)を確認してから導入してください。
+gimex は [BSD 3-Clause](LICENSE) で公開しています。Google とは関係のない非公式プロジェクトです。Google 日本語入力本体・辞書・インストーラは同梱せず、gimex のライセンスの対象外です。[Google の利用規約](https://www.google.co.jp/intl/ja/ime/)を確認してから導入してください。
 
 ## インストーラの取得
 
@@ -31,10 +31,10 @@ cd gimex
 ## deb で導入する
 
 1. X11 デスクトップで Fcitx5 と **Wine 11 以降の新 WoW64** を用意します。
-2. deb があるディレクトリで次を実行します。`gimex setup` は一般ユーザーで実行します。手動なら `gimex setup --installer "/path/to/input.msi"` を使います。
+2. [GitHub Actions の CI](https://github.com/owasikohu/gimex/actions/workflows/ci.yml) で `main` の成功した実行を開き、Artifacts から `gimex-amd64` をダウンロードします。ZIP を展開したディレクトリで次を実行します。`gimex setup` は一般ユーザーで実行してください。
 
 ```sh
-sudo apt install ./gimex_0.3.2_amd64.deb
+sudo apt install ./gimex_*_amd64.deb
 gimex setup
 ```
 
@@ -87,7 +87,7 @@ install -Dm644 /usr/share/gimex/gimex-warmup.desktop \
 
 表示方向や装飾は Fcitx5 のテーマとアプリに依存します。予測段階の数字は通常入力です。Ctrl、Alt、Super のショートカットと、パスワード・機密欄として通知された入力はアプリに渡します。
 
-### v0.3.2 の接続と復旧
+### 接続と復旧
 
 Wine 11 と Google 日本語入力 3.35.6350.0 の組み合わせでは、セッションが残っていると約15秒ごとの定期処理で Converter が終了することがあります。v0.3.2 では Wine 側のクライアントを残し、確定や取消で未確定文字がなくなった時点で Converter のセッションを解放します。
 
@@ -114,7 +114,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build -j2
 ctest --test-dir build --output-on-failure
 (cd build && cpack -G DEB)
-sudo apt install ./build/gimex_0.3.2_amd64.deb
+sudo apt install ./build/gimex_*_amd64.deb
 ```
 
 インストール前に `build/bin/gimex --help` を実行できます。CLI は同じツリーの `libexec/gimex` にある補助プログラムを使います。別の MinGW コンパイラは `-DMINGW_CC=/path/to/compiler` で指定できます。
@@ -134,7 +134,7 @@ fcitx5 -rd
 
 ### 統合テスト
 
-通常の CTest は Wine を模擬して CLI を確認します。実際の入力テストでは、公式版を導入済みのテスト用 prefix を用意してください。候補を確定するため、変換履歴に影響します。
+CI では `main` への push、プルリクエスト、`v*` タグ、手動実行で deb の作成と Docker イメージのビルドを検証します。通常の CTest は Wine とダウンロードを模擬して CLI を確認します。実際の入力テストでは、公式版を導入済みのテスト用 prefix を用意してください。候補を確定するため、変換履歴に影響します。
 
 ```sh
 sudo apt install xvfb xauth dbus-daemon libglib2.0-dev libglib2.0-bin pkg-config
