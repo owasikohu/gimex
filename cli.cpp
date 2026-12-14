@@ -22,6 +22,7 @@ using File = std::unique_ptr<FILE, int (*)(FILE *)>;
 
 constexpr char help[] = R"(gimex )" GIMEX_VERSION R"( — Fcitx5 用 Google 日本語入力
   gimex setup [--installer FILE]      初回は公式 MSI を自動取得、導入済みなら接続確認
+              [--repair]              同じ Wine 環境に再インストール
   gimex warmup                        Converter を事前起動
   gimex convert nihongo               ローマ字を変換
   gimex session                       Fcitx5 用の対話セッション
@@ -79,7 +80,7 @@ struct Options {
     std::string command;
     fs::path prefix, installer;
     Args positional;
-    bool converterOnly = false, select = false;
+    bool repair = false, converterOnly = false, select = false;
 };
 
 Options parse(int argc, char **argv) {
@@ -89,6 +90,7 @@ Options parse(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--prefix" && i + 1 < argc) opt.prefix = argv[++i];
+        else if (arg == "--repair" && opt.command == "setup") opt.repair = true;
         else if (arg == "--installer" && installing && i + 1 < argc) opt.installer = argv[++i];
         else if (arg == "--converter-only" && installing) opt.converterOnly = true;
         else if (opt.command == "run") {
@@ -134,7 +136,8 @@ fs::path helper(const char *name) {
 fs::path findBroker(const fs::path &prefix) {
     for (auto dir : {"Program Files (x86)", "Program Files"}) {
         auto path = prefix / "drive_c" / dir / "Google/Google Japanese Input/GoogleIMEJaBroker.exe";
-        if (fs::is_regular_file(path)) return path;
+        if (fs::is_regular_file(path) &&
+            fs::is_regular_file(path.parent_path() / "GoogleIMEJaConverter.exe")) return path;
     }
     return {};
 }
@@ -169,7 +172,7 @@ void install(const fs::path &prefix, const fs::path &source) {
     stage("Windows 10 の設定", {wine, "winecfg", "-v", "win10"});
     auto winPath = [log](const fs::path &p) { return capture({wine, "winepath", "-w", p}, log); };
     stage("Google 日本語入力のインストール",
-          {wine, "msiexec", "/i", winPath(package), "/qn", "/l*v", winPath(logs / "installer.log")});
+          {wine, "msiexec", "/i", winPath(package), "/qn", "REINSTALLMODE=amus", "/l*v", winPath(logs / "installer.log")});
 }
 
 int converter(const Options &opt) {
@@ -224,7 +227,8 @@ int main(int argc, char **argv) try {
         fail("Wine environment");
 
     bool setup = opt.command == "setup";
-    if (opt.command == "install" || (setup && findBroker(opt.prefix).empty())) {
+    if (opt.command == "install" || (setup && (opt.repair || findBroker(opt.prefix).empty() ||
+        !fs::is_regular_file(opt.prefix / "system.reg")))) {
         if (opt.installer.empty())
             return run({"/bin/sh", helper("download.sh"), fs::canonical("/proc/self/exe"), opt.prefix});
         install(opt.prefix, opt.installer);

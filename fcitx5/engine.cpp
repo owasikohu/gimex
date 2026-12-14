@@ -334,16 +334,15 @@ private:
         session->close();
         if (sensitive(context) || !context->hasFocus()) return;
         showError(context, reason);
-        // Preserve what the user could see, even if the new Converter cannot
-        // reproduce it. A pending Return already meant "commit this text".
-        if (!text.empty()) {
-            context->commitString(text);
-            if (!pending.empty() && pending.front().key &&
-                specialKey(pending.front().key->sym()) == 5) pending.pop_front();
-        }
+        // Escape cancels the visible composition. Never send editing or
+        // navigation commands to the application after a failed replay.
+        bool cancel = !pending.empty() && pending.front().key &&
+                      pending.front().key->sym() == FcitxKey_Escape;
+        if (!cancel && !text.empty()) context->commitString(text);
         for (const auto &request : pending) {
             if (sensitive(context) || !context->hasFocus()) break;
-            if (request.key && request.key->sym() != FcitxKey_Zenkaku_Hankaku)
+            if (request.key && !specialKey(request.key->sym()) &&
+                fcitx::Key::keySymToUnicode(request.key->sym()) >= 32)
                 context->forwardKey(*request.key);
         }
     }

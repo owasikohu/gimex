@@ -22,7 +22,7 @@ send_key() {
 }
 {
     for key in 110 105 104 111; do send_key 1 "$key"; done # niho
-    sleep 16
+    sleep 46 # span three cleanup ticks and at least one idle refresh
     for key in 110 103 111; do send_key 1 "$key"; done # ngo
     send_key 3 25 # F7
     sleep 16

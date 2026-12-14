@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Linux デスクトップへの導入](desktop.md)
 
-リポジトリ直下で実行します。初回は Docker イメージのビルドと [Google 日本語入力の取得](../README.md#インストーラとライセンス) にネット接続が必要です。
+リポジトリ直下で実行します。コンテナは `linux/amd64` 専用です。ARM ホストでは amd64 エミュレーションが必要で、Wine の動作は未検証です。初回は Docker イメージのビルドと [Google 日本語入力の取得](../README.md#インストーラとライセンス) にネット接続が必要です。
 
 ## 起動と停止
 
@@ -10,11 +10,11 @@
 docker compose up
 ```
 
-「準備完了」の後に表示される URL を開きます。既定は [localhost:6080](http://localhost:6080/vnc.html?autoconnect=true&resize=scale) です。noVNC にはパスワードがないため、公開先は `127.0.0.1` のままにしてください。
+Converter、Fcitx5 の入力メソッド、VNC、noVNC の接続確認が済むと「準備完了」と表示されます。その後に表示される URL を開きます。既定は [localhost:6080](http://localhost:6080/vnc.html?autoconnect=true&resize=scale) です。noVNC にはパスワードがないため、公開先は `127.0.0.1` のままにしてください。
 
 | 操作 | コマンド |
 | --- | --- |
-| バックグラウンドで起動 | `docker compose up -d` |
+| バックグラウンドで起動し準備完了まで待つ | `docker compose up -d --wait` |
 | 起動状態を確認 | `docker compose ps -a` |
 | ログを追う | `docker compose logs -f gimex` |
 | 停止 | 前面なら Ctrl+C、バックグラウンドなら `docker compose stop` |
@@ -50,6 +50,24 @@ GIMEX_MSI="$HOME/Downloads/GoogleJapaneseInput64-3.35.6350.0.msi" \
 ```
 
 MSI は読み取り専用でマウントされます。手動指定時は WinGet のハッシュ照合を省略します。導入後は通常の `docker compose up` に戻せます。既に導入済みの場合、別の MSI を指定しても上書きされません。
+
+## 導入に失敗した場合の修復
+
+Broker、Converter、`system.reg` のいずれかが欠けていれば、次の起動で自動的に再導入します。ファイルが残っているのに接続できない場合は、同じボリュームに再導入してデモを起動できます。
+
+```sh
+docker compose stop
+docker compose run --rm --service-ports gimex --repair
+```
+
+手元の MSI を使う場合は、2 行目を次のコマンドに置き換えます。
+
+```sh
+GIMEX_MSI="$HOME/Downloads/GoogleJapaneseInput64-3.35.6350.0.msi" \
+  docker compose -f compose.yaml -f compose.msi.yaml run --rm --service-ports gimex --repair
+```
+
+確認後は Ctrl+C で終了し、次回から `docker compose up` に戻します。修復でも直らず、**変換履歴を含む専用環境を削除してよい場合だけ**、`docker compose down -v` の後に `docker compose up` で初期化します。
 
 ## うまく動かないとき
 

@@ -37,4 +37,4 @@ read -r url hash < "$dir/info"
 echo "Google から MSI を取得中…" >&2
 fetch "$url" > "$dir/google.msi"
 (cd "$dir" && printf '%s  google.msi\n' "$hash" | sha256sum -c -)
-"$1" setup --prefix "$2" --installer "$dir/google.msi"
+"$1" setup --repair --prefix "$2" --installer "$dir/google.msi"

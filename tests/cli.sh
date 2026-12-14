@@ -22,7 +22,7 @@ case "$1" in
         test -f "$3" && test "$4" = /qn
         dir="$WINEPREFIX/drive_c/Program Files/Google/Google Japanese Input"
         mkdir -p "$dir"
-        touch "$dir/GoogleIMEJaBroker.exe"
+        touch "$dir/GoogleIMEJaBroker.exe" "$dir/GoogleIMEJaConverter.exe"
         ;;
     *GoogleIMEJaBroker.exe) touch "$WINEPREFIX/started" ;;
     *gimex-converter.exe)
@@ -99,3 +99,10 @@ test ! -e "$GIMEX_PREFIX"
 "$cli" setup
 test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 5
 test "$(grep -c '^msiexec ' "$GIMEX_TEST_LOG")" = 2
+dir="$GIMEX_PREFIX/drive_c/Program Files/Google/Google Japanese Input"
+rm "$dir/GoogleIMEJaConverter.exe"
+"$cli" setup --installer "$work/日本語 入力.MSI"
+test -f "$dir/GoogleIMEJaConverter.exe"
+"$cli" setup --repair
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 7
+test "$(grep -c '^msiexec .*REINSTALLMODE=amus' "$GIMEX_TEST_LOG")" = 4

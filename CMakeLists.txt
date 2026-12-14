@@ -64,7 +64,7 @@ if(GIMEX_INTEGRATION_TESTS)
         $<TARGET_FILE:fcitx5_flow> $<TARGET_FILE:fcitx5-gimex> "${config_dir}")
     set_tests_properties(fcitx5 PROPERTIES TIMEOUT 75)
     add_test(NAME cleanup COMMAND xvfb-run -a bash "${CMAKE_SOURCE_DIR}/tests/cleanup.sh" $<TARGET_FILE:gimex>)
-    set_tests_properties(cleanup PROPERTIES TIMEOUT 65)
+    set_tests_properties(cleanup PROPERTIES TIMEOUT 105)
 endif()
 
 # Configure with -DCMAKE_INSTALL_PREFIX=/usr for the system package.

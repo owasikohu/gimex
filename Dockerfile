@@ -1,4 +1,5 @@
-FROM debian:forky-slim AS build
+ARG DEBIAN_IMAGE=debian:forky-slim@sha256:d337dc50fa1d5493005d8356c64244e64ec221f72204033e93a62845f2358b05
+FROM ${DEBIAN_IMAGE} AS build
 RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake g++ make gcc-mingw-w64-x86-64-posix \
         libfcitx5core-dev libfcitx5config-dev libfcitx5utils-dev \
@@ -9,7 +10,7 @@ RUN --mount=type=bind,target=/src cmake -S /src -B build -DCMAKE_BUILD_TYPE=Rele
     && cmake --build build -j"$(nproc)" \
     && DESTDIR=/out cmake --install build
 
-FROM debian:forky-slim
+FROM ${DEBIAN_IMAGE}
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=ja_JP.UTF-8 \
     HOME=/home/gimex \

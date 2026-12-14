@@ -27,7 +27,7 @@ gimex convert nihongo
 gimex setup --installer "/path/to/GoogleJapaneseInput64-3.35.6350.0.msi"
 ```
 
-`setup` は専用の Wine prefix を初期化して Windows 10 を設定します。既に Broker があれば再インストールを省略し、変換セッションの作成を確認します。実際の変換は `convert` で確認できます。インストール時の Wine 版、ファイル名、SHA-256、終了コードと MSI の詳細ログは prefix 内の `gimex-install-*` に保存します。
+`setup` は専用の Wine prefix を初期化して Windows 10 を設定します。Broker、Converter と `system.reg` がそろっていれば再インストールを省略し、変換セッションの作成を確認します。ファイルがそろっていても壊れている場合は、入力を終了してから `gimex setup --repair` で同じ prefix に再導入できます。手元の MSI を使う場合は `--installer FILE` も指定します。実際の変換は `convert` で確認できます。インストール時の Wine 版、ファイル名、SHA-256、終了コードと MSI の詳細ログは prefix 内の `gimex-install-*` に保存します。
 
 ## 3. Fcitx5 で有効にする
 

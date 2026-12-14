@@ -307,9 +307,9 @@ static int end_session(const wchar_t *pipe, uint64_t *session)
     unsigned char response[RESPONSE_SIZE];
     struct bytes reply;
     if (!*session) return 1;
-    uint64_t id = *session;
+    if (!call(pipe, 2, *session, 0, 0, 0, 0, response, sizeof(response), &reply)) return 0;
     *session = 0;
-    return call(pipe, 2, id, 0, 0, 0, 0, response, sizeof(response), &reply);
+    return 1;
 }
 
 static int same_field(struct bytes a, struct bytes b, unsigned number)
@@ -337,22 +337,37 @@ static ULONGLONG next_cleanup(FILETIME written)
 struct lease {
     const wchar_t *pipe;
     uint64_t *session;
+    const wchar_t *path;
+    FILETIME written;
+    int failed;
 };
+
+static int same_server(const struct lease *lease)
+{
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    return GetFileAttributesExW(lease->path, GetFileExInfoStandard, &info) &&
+           !CompareFileTime(&lease->written, &info.ftLastWriteTime);
+}
 
 static VOID CALLBACK release_idle(PVOID data, BOOLEAN fired)
 {
     (void)fired;
     struct lease *lease = data;
-    // Refresh an empty session occasionally while an input client is open.
-    // An otherwise idle server can also expire after 60 seconds.
-    if (!*lease->session) begin_session(lease->pipe, lease->session);
-    end_session(lease->pipe, lease->session);
+    if (!end_session(lease->pipe, lease->session)) lease->failed = 1;
 }
 
-static int interactive(const wchar_t *pipe, uint64_t *session, FILETIME written)
+static VOID CALLBACK refresh_idle(PVOID data, BOOLEAN fired)
 {
-    struct lease lease = {pipe, session};
-    HANDLE timer = NULL;
+    (void)fired;
+    struct lease *lease = data;
+    if (lease->failed || *lease->session) return;
+    if (!same_server(lease) || !begin_session(lease->pipe, lease->session)) lease->failed = 1;
+    release_idle(data, fired);
+}
+
+static int interactive(const wchar_t *pipe, uint64_t *session, const wchar_t *path, FILETIME written)
+{
+    struct lease lease = {pipe, session, path, written, 0};
     ULONGLONG cleanup = next_cleanup(written);
     int replayable = 1;
     unsigned char response[RESPONSE_SIZE], snapshot[RESPONSE_SIZE];
@@ -367,26 +382,28 @@ static int interactive(const wchar_t *pipe, uint64_t *session, FILETIME written)
     for (;;)
     {
         ULONGLONG now = GetTickCount64();
+        HANDLE release = NULL, refresh = NULL;
         if (replayable)
         {
-            if (*session && now + LEAD_MS >= cleanup) end_session(pipe, session);
-            // With no composition, refresh well away from the next cleanup.
-            ULONGLONG due = *session ? cleanup - LEAD_MS : cleanup + 5000;
-            if (!CreateTimerQueueTimer(&timer, NULL, release_idle, &lease,
-                                       (DWORD)(due > now ? due - now : 0),
-                                       2 * CLEANUP_MS, WT_EXECUTEDEFAULT))
+            // Serialize callbacks on the timer thread. Release only once;
+            // keep-alives must never inherit the pre-cleanup deadline.
+            if (*session && (now + LEAD_MS >= cleanup ||
+                !CreateTimerQueueTimer(&release, NULL, release_idle, &lease,
+                                       (DWORD)(cleanup - LEAD_MS - now), 0, WT_EXECUTEINTIMERTHREAD)))
             {
-                timer = NULL;
-                end_session(pipe, session);
+                release = NULL;
+                if (!end_session(pipe, session)) return 1;
             }
+            if (!CreateTimerQueueTimer(&refresh, NULL, refresh_idle, &lease,
+                                       (DWORD)(cleanup + 5000 > now ? cleanup + 5000 - now : 0),
+                                       2 * CLEANUP_MS, WT_EXECUTEINTIMERTHREAD))
+                refresh = NULL;
         }
         char *input = fgets(line, sizeof(line), stdin);
-        // Join the callback before accessing session, including on EOF.
-        if (timer)
-        {
-            DeleteTimerQueueTimer(NULL, timer, INVALID_HANDLE_VALUE);
-            timer = NULL;
-        }
+        // Join both callbacks before touching the session or leaving this stack.
+        if (release) DeleteTimerQueueTimer(NULL, release, INVALID_HANDLE_VALUE);
+        if (refresh) DeleteTimerQueueTimer(NULL, refresh, INVALID_HANDLE_VALUE);
+        if (lease.failed || (!*session && !same_server(&lease))) return 1;
         if (!input) return 0;
         if (!parse_action(line, &action)) return 1;
 
@@ -394,7 +411,7 @@ static int interactive(const wchar_t *pipe, uint64_t *session, FILETIME written)
         while (now >= cleanup + TAIL_MS) cleanup += CLEANUP_MS;
         if (replayable && now + LEAD_MS >= cleanup)
         {
-            end_session(pipe, session);
+            if (!end_session(pipe, session)) return 1;
             now = GetTickCount64();
             if (now + 25 >= cleanup && now < cleanup + TAIL_MS)
             {
@@ -433,7 +450,6 @@ static int interactive(const wchar_t *pipe, uint64_t *session, FILETIME written)
         {
             count = 0;
             replayable = 1;
-            end_session(pipe, session);
         }
         else
         {
@@ -453,6 +469,7 @@ static int interactive(const wchar_t *pipe, uint64_t *session, FILETIME written)
             }
         }
         emit_state(reply);
+        if (!composing && !end_session(pipe, session)) return 1;
     }
 }
 
@@ -512,12 +529,12 @@ int wmain(int argc, wchar_t **argv)
 
     if (!begin_session(pipe, &session))
     {
-        end_session(pipe, &session);
+        if (!end_session(pipe, &session)) return 1;
         return session_mode ? 2 : 1;
     }
     if (session_mode)
     {
-        status = interactive(pipe, &session, written);
+        status = interactive(pipe, &session, path, written);
         goto done;
     }
     for (const wchar_t *keycode = argv[1]; *keycode; ++keycode)
@@ -564,6 +581,5 @@ int wmain(int argc, wchar_t **argv)
     else fputs("Converter did not return committed text\n", stderr);
 
 done:
-    end_session(pipe, &session);
-    return status;
+    return end_session(pipe, &session) ? status : 1;
 }

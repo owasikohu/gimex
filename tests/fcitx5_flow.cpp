@@ -173,6 +173,23 @@ int main() try {
     require(press(0xff0d), "Return rejected before second disconnect");
     waitFor([&] { return events.commits.back() == "あ"; }, "preedit lost on failed recovery");
     std::filesystem::remove(launcher + ".fail");
+    for (unsigned key : {0xff1b, 0xff08}) { // Escape, BackSpace
+        disconnect();
+        std::filesystem::remove(launcher + ".retry");
+        events.preedits.clear();
+        type("a");
+        waitFor([&] { return seen("あ"); }, "missing preedit before edit key");
+        std::ofstream(launcher + ".fail").close();
+        auto before = events.commits.size();
+        require(press(key), "edit key rejected");
+        type("z"); // A printable key signals that fallback has finished.
+        waitFor([&] { return events.forwarded.back() == 'z'; }, "fallback lost printable key");
+        require(events.forwarded.size() == 2, "edit key escaped to application");
+        require(events.commits.size() == before + (key == 0xff08), "unexpected fallback commit");
+        events.forwarded.pop_back();
+        std::filesystem::remove(launcher + ".fail");
+    }
+    count = events.commits.size();
     std::filesystem::remove(launcher + ".drop");
     std::ofstream(launcher + ".delay").close();
     disconnect();
@@ -182,7 +199,7 @@ int main() try {
     action("SetCursorRect", g_variant_new("(iiii)", 1, 1, 1, 1));
     require(Clock::now() - start < 200ms, "slow reply blocked Fcitx");
     waitFor([&] { return events.commits.back() == "x"; }, "delayed reply lost");
-    require(events.commits.size() == count + 3 && events.forwarded.size() == 1,
+    require(events.commits.size() == count + 1 && events.forwarded.size() == 1,
             "duplicate commit or unexpected forwarded key");
     action("DestroyIC");
     g_dbus_connection_signal_unsubscribe(bus, subscription);
