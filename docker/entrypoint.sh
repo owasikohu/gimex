@@ -16,9 +16,8 @@ x11vnc -display "$DISPLAY" -listen 127.0.0.1 -rfbport 5900 \
     -forever -shared -nopw -noxdamage -quiet -bg
 websockify --web=/usr/share/novnc 6080 127.0.0.1:5900 &
 
-echo "noVNC: http://localhost:6080/vnc.html?autoconnect=true&resize=scale"
-
-if [ -f /installer/google.msi ]; then
+if [ -e /installer/google.msi ]; then
+    [ -f /installer/google.msi ] && [ -r /installer/google.msi ] || { echo "MSI を読み込めません" >&2; exit 1; }
     set -- --installer /installer/google.msi
 fi
 gimex setup "$@"
@@ -32,5 +31,6 @@ fcitx5-remote -o
 mousepad "$HOME/welcome.txt" &
 
 echo "準備完了。エディタで nihongo → Space → Enter を試してください。"
+echo "noVNC: http://localhost:${GIMEX_PORT:-6080}/vnc.html?autoconnect=true&resize=scale"
 trap 'exit 0' TERM INT
 wait

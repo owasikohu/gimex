@@ -1,8 +1,12 @@
 services:
   gimex:
     build: .
-    image: gimex-vnc
+    environment:
+      GIMEX_PORT: "${PORT:-6080}"
     shm_size: 1g
+    # Discard X11 locks and sockets when the container stops.
+    tmpfs:
+      - /tmp:mode=1777
     ports:
       - "127.0.0.1:${PORT:-6080}:6080"
     volumes:

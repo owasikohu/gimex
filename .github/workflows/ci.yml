@@ -52,5 +52,6 @@ jobs:
       - name: Check Compose and build the demo
         run: |
           docker compose config --quiet
+          GIMEX_MSI="$PWD/test.msi" docker compose -f compose.yaml -f compose.msi.yaml config --quiet
           docker compose build
           docker compose run --rm --entrypoint gimex gimex --version

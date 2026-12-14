@@ -1,6 +1,7 @@
 *
 !CMakeLists.txt
 !README.md
+!docs/
 !LICENSE
 !cli.cpp
 !converter.c

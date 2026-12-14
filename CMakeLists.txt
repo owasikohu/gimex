@@ -48,6 +48,7 @@ foreach(kind IN ITEMS addon inputmethod)
 endforeach()
 install(FILES LICENSE DESTINATION share/doc/gimex RENAME copyright)
 install(FILES README.md DESTINATION share/doc/gimex)
+install(DIRECTORY docs DESTINATION share/doc/gimex FILES_MATCHING PATTERN "*.md")
 install(FILES gimex-warmup.desktop DESTINATION share/gimex)
 
 enable_testing()

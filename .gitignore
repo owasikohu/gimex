@@ -7,3 +7,4 @@
 # 公式インストーラはコミットしない
 *.msi
 /GoogleJapaneseInput*.exe
+/.env

@@ -1,0 +1,9 @@
+services:
+  gimex:
+    volumes:
+      - type: bind
+        source: ${GIMEX_MSI:?Set GIMEX_MSI to the official x64 MSI path}
+        target: /installer/google.msi
+        read_only: true
+        bind:
+          create_host_path: false
