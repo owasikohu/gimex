@@ -29,8 +29,8 @@ namespace {
 
 class ChildReaper {
 public:
-    explicit ChildReaper(fcitx::EventLoop &loop) {
-        timer_ = loop.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC), 0,
+    explicit ChildReaper(fcitx::Instance &instance) : instance_(instance) {
+        timer_ = instance.eventLoop().addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC), 0,
             [this](fcitx::EventSourceTime *source, uint64_t) {
                 children_.erase(std::remove_if(children_.begin(), children_.end(), [](pid_t pid) {
                     const auto result = waitpid(pid, nullptr, WNOHANG);
@@ -46,13 +46,15 @@ public:
     }
 
     void add(pid_t child) {
-        if (child <= 0) return;
+        // During shutdown the event loop can no longer schedule a timer.
+        if (child <= 0 || instance_.exiting()) return;
         children_.push_back(child);
         timer_->setNextInterval(100000);
         timer_->setOneShot();
     }
 
 private:
+    fcitx::Instance &instance_;
     std::vector<pid_t> children_;
     std::unique_ptr<fcitx::EventSourceTime> timer_;
 };
@@ -237,7 +239,7 @@ unsigned specialKey(fcitx::KeySym sym) {
 class Engine : public fcitx::InputMethodEngine {
 public:
     explicit Engine(fcitx::Instance *instance)
-        : loop_(instance->eventLoop()), reaper_(loop_),
+        : loop_(instance->eventLoop()), reaper_(*instance),
           factory_([this](fcitx::InputContext &) { return new Session(reaper_); }) {
         instance->inputContextManager().registerProperty("gimexSession", &factory_);
         capabilityChange_ = instance->watchEvent(fcitx::EventType::InputContextCapabilityChanged,

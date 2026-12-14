@@ -61,6 +61,12 @@ jobs:
           docker compose exec -T gimex gimex convert nihongo | grep -F 日本語
           timeout 120 docker compose exec -T -e GIMEX_PREFIX=/home/gimex/.local/share/gimex/wine \
             gimex bash -s -- /usr/bin/gimex < tests/cleanup.sh
+      - name: Check shutdown with the editor open
+        run: |
+          id=$(docker compose ps -q gimex)
+          docker compose stop gimex
+          test "$(docker inspect -f '{{.State.ExitCode}}' "$id")" = 0
+          if docker compose logs gimex | grep -E "Aborted|EventLoopException"; then exit 1; fi
       - if: failure()
         run: docker compose logs --tail 150
       - if: always()

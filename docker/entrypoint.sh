@@ -7,7 +7,7 @@ ready="$XDG_RUNTIME_DIR/ready"
 shutdown() {
     rm -f "$ready"
     if [[ -n ${ime:-} ]]; then
-        kill "$ime" 2>/dev/null || true
+        timeout 2 fcitx5-remote -e || kill "$ime" 2>/dev/null || true
         wait "$ime" || true
     fi
     export WINEPREFIX="${GIMEX_PREFIX:-$HOME/.local/share/gimex/wine}"
