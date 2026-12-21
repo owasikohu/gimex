@@ -35,7 +35,10 @@ jobs:
           dpkg-deb -x gimex_*_amd64.deb unpacked
           cmp ../LICENSE unpacked/usr/share/doc/gimex/copyright
           test -f unpacked/usr/lib/x86_64-linux-gnu/fcitx5/libgimex.so
-          unpacked/usr/bin/gimex --version
+          sudo apt-get install -y --no-install-recommends ./gimex_*_amd64.deb
+          gimex --version
+          ldd /usr/lib/x86_64-linux-gnu/fcitx5/libgimex.so > libraries
+          if grep 'not found' libraries; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: gimex-amd64
@@ -61,6 +64,15 @@ jobs:
           docker compose exec -T gimex gimex convert nihongo | grep -F 日本語
           timeout 120 docker compose exec -T -e GIMEX_PREFIX=/home/gimex/.local/share/gimex/wine \
             gimex bash -s -- /usr/bin/gimex < tests/cleanup.sh
+      - name: Recreate the container and reuse the installed prefix
+        run: |
+          docker compose exec -T gimex sh -ec 'touch "$HOME/.local/share/gimex/wine/update-check"'
+          docker compose up --force-recreate -d --wait --wait-timeout 120
+          docker compose exec -T gimex sh -ec '
+            cd "$HOME/.local/share/gimex/wine"
+            test -f update-check
+            test "$(find . -maxdepth 1 -name "gimex-install-*" | wc -l)" = 1'
+          docker compose exec -T gimex gimex convert nihongo | grep -E '日本語|ニホンゴ'
       - name: Check shutdown with the editor open
         run: |
           id=$(docker compose ps -q gimex)

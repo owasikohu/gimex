@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -142,15 +144,45 @@ fs::path findBroker(const fs::path &prefix) {
     return {};
 }
 
-void install(const fs::path &prefix, const fs::path &source) {
-    auto package = fs::canonical(source);
-    auto suffix = package.extension().string();
-    std::transform(suffix.begin(), suffix.end(), suffix.begin(),
-                   [](unsigned char ch) { return std::tolower(ch); });
-    if (!fs::is_regular_file(package) || suffix != ".msi")
-        throw std::runtime_error("公式 MSI を指定してください");
+void checkWine() {
+    const auto version = capture({wine, "--version"}, STDERR_FILENO);
+    unsigned major = 0;
+    if (version.starts_with("wine-")) {
+        const char *end = version.data() + version.size();
+        auto [next, error] = std::from_chars(version.data() + 5, end, major);
+        if (error == std::errc{} && major >= 11 &&
+            (next == end || *next == '.' || *next == '-' || *next == ' ')) return;
+    }
+    throw std::runtime_error("Wine 11 以降の新 WoW64 が必要です。検出した版 " + version);
+}
 
-    fs::create_directories(prefix);
+File lockPrefix(const fs::path &prefix, bool exclusive) {
+    // Lock the directory itself so every spelling of the prefix shares the lock.
+    File lock(fopen(prefix.c_str(), "re"), fclose);
+    if (!lock) fail("Wine prefix");
+    if (flock(fileno(lock.get()), (exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB)) {
+        if (errno != EWOULDBLOCK) fail("flock");
+        throw std::runtime_error("Wine 環境を使用中です。入力やセットアップの終了後に再試行してください");
+    }
+    return lock;
+}
+
+void install(const fs::path &prefix, const fs::path &source) {
+    fs::path package;
+    if (!source.empty()) {
+        package = fs::canonical(source);
+        auto suffix = package.extension().string();
+        std::transform(suffix.begin(), suffix.end(), suffix.begin(),
+                       [](unsigned char ch) { return std::tolower(ch); });
+        if (!fs::is_regular_file(package) || suffix != ".msi")
+            throw std::runtime_error("公式 MSI を指定してください");
+    }
+
+    // A Broker started by warmup or an older gimex may outlive its launcher.
+    if (fs::exists(prefix / "drive_c") &&
+        run({"timeout", "3", env("WINESERVER", "wineserver"), "-w"}))
+        throw std::runtime_error("Wine の停止を確認できません。専用環境のアプリを閉じて再試行してください");
+
     std::string pattern = (prefix / "gimex-install-XXXXXX").string();
     if (!mkdtemp(pattern.data())) fail("mkdtemp");
     fs::path logs(pattern);
@@ -158,6 +190,18 @@ void install(const fs::path &prefix, const fs::path &source) {
     File file(fopen((logs / "wine.log").c_str(), "we"), fclose);
     if (!file) fail("wine.log");
     int log = fileno(file.get());
+    struct Download {
+        fs::path path;
+        ~Download() {
+            std::error_code ignored;
+            if (!path.empty()) fs::remove(path, ignored);
+        }
+    } download;
+    if (source.empty()) {
+        download.path = package = logs / "google.msi";
+        if (run({"/bin/sh", helper("download.sh"), package}))
+            throw std::runtime_error("公式 MSI の取得または検証に失敗しました");
+    }
     auto digest = capture({"sha256sum", "--", package}, log);
     dprintf(log, "Installer: %s\nSHA-256: %s\n", package.filename().c_str(),
             digest.substr(digest.front() == '\\' ? 1 : 0, 64).c_str());
@@ -226,11 +270,18 @@ int main(int argc, char **argv) try {
         setenv("XMODIFIERS", "@im=none", 1) || unsetenv("WAYLAND_DISPLAY"))
         fail("Wine environment");
 
-    bool setup = opt.command == "setup";
-    if (opt.command == "install" || (setup && (opt.repair || findBroker(opt.prefix).empty() ||
-        !fs::is_regular_file(opt.prefix / "system.reg")))) {
-        if (opt.installer.empty())
-            return run({"/bin/sh", helper("download.sh"), fs::canonical("/proc/self/exe"), opt.prefix});
+    const bool setup = opt.command == "setup";
+    const bool installing = opt.command == "install" || opt.repair;
+    if (setup || installing || opt.command == "warmup") checkWine();
+    if (setup || installing) fs::create_directories(opt.prefix);
+    if (!fs::is_directory(opt.prefix))
+        throw std::runtime_error("Wine 環境が未初期化です。gimex setup を実行してください");
+    auto incomplete = [&] {
+        return !fs::is_regular_file(opt.prefix / "system.reg") || findBroker(opt.prefix).empty();
+    };
+    const bool exclusive = installing || (setup && incomplete());
+    auto lock = lockPrefix(opt.prefix, exclusive);
+    if (installing || (setup && exclusive && incomplete())) {
         install(opt.prefix, opt.installer);
         // A new prefix can finish msiexec before Wine flushes the registry.
         for (int i = 0; i < 100 && !fs::is_regular_file(opt.prefix / "system.reg"); ++i)

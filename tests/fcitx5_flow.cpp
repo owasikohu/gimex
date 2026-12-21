@@ -132,6 +132,12 @@ int main() try {
     require(press(events.japaneseKey), "candidate shortcut rejected");
     waitFor([&] { return events.commits.size() == 2; }, "number selection failed");
     require(events.commits.back() == "日本語", "wrong candidate committed");
+    events.japaneseKey = 0;
+    type("nihongo ");
+    waitFor([&] { return events.japaneseKey; }, "no candidate for keypad");
+    require(press(0xffb0 + events.japaneseKey - '0'), "keypad shortcut rejected");
+    waitFor([&] { return events.commits.size() == 3; }, "keypad selection failed");
+    require(events.commits.back() == "日本語", "wrong keypad candidate");
     std::string launcher = std::getenv("GIMEX_LAUNCHER");
     std::ofstream(launcher + ".fail").close();
     action("Reset");
@@ -201,6 +207,19 @@ int main() try {
     waitFor([&] { return events.commits.back() == "x"; }, "delayed reply lost");
     require(events.commits.size() == count + 1 && events.forwarded.size() == 1,
             "duplicate commit or unexpected forwarded key");
+    std::filesystem::remove(launcher + ".delay");
+    disconnect();
+    std::ofstream(launcher + ".broken").close();
+    type("b");
+    waitFor([&] { return events.forwarded.back() == 'b'; }, "malformed segment swallowed key");
+    std::filesystem::remove(launcher + ".broken");
+    disconnect();
+    std::ofstream(launcher + ".idle").close();
+    type("c");
+    waitFor([&] { return events.commits.back() == "c"; }, "idle test not ready");
+    action("FocusOut");
+    waitFor([&] { return std::filesystem::exists(launcher + ".closed"); },
+            "client stayed open after focus out");
     action("DestroyIC");
     g_dbus_connection_signal_unsubscribe(bus, subscription);
     g_object_unref(bus);

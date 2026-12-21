@@ -33,7 +33,7 @@ static int group(struct bytes *in, uint64_t number, struct bytes *body, unsigned
     {
         const unsigned char *end = in->data;
         uint64_t tag, length;
-        if (!varint(in, &tag)) return 0;
+        if (!varint(in, &tag) || tag < 8 || tag > UINT32_MAX) return 0;
         switch (tag & 7)
         {
         case 0: if (!varint(in, &length)) return 0; continue;
@@ -61,7 +61,7 @@ static int next_field(struct bytes *cursor, unsigned number, unsigned wire,
     while (in.size)
     {
         uint64_t tag, count;
-        if (!varint(&in, &tag)) return 0;
+        if (!varint(&in, &tag) || tag < 8 || tag > UINT32_MAX) return 0;
         switch (tag & 7)
         {
         case 0:
@@ -100,7 +100,8 @@ static int next_field(struct bytes *cursor, unsigned number, unsigned wire,
         in.data += count;
         in.size -= count;
     }
-    return 0;
+    // Field zero cannot occur. A scan for it only succeeds at a clean EOF.
+    return number == 0;
 }
 
 static int field(struct bytes in, unsigned number, unsigned wire,
@@ -175,7 +176,8 @@ static int send_command(int omit_suggestions, const wchar_t *pipe, unsigned comm
             uint64_t error_code = 0;
             *reply = (struct bytes){response, received};
             /* A successful pipe call can still report SESSION_FAILURE. */
-            if (!received || (field(*reply, 11, 0, &error_code, NULL) && error_code))
+            if (!received || !field(*reply, 0, 0, NULL, NULL) ||
+                (field(*reply, 11, 0, &error_code, NULL) && error_code))
             {
                 fputs("Converter session unavailable\n", stderr);
                 return 0;
@@ -222,13 +224,18 @@ static void hex(struct bytes value)
     }
 }
 
-static void emit_state(struct bytes reply)
+static int emit_state(struct bytes reply)
 {
     struct bytes preedit, segment, value, result, list, candidate;
     uint64_t consumed = 0, cursor = 0, focus = UINT64_MAX, category = 0;
-    field(reply, 3, 0, &consumed, NULL);
+    int has_consumed = field(reply, 3, 0, &consumed, NULL);
     int has_preedit = field(reply, 5, 2, NULL, &preedit);
-    if (has_preedit) field(preedit, 1, 0, &cursor, NULL);
+    int has_result = field(reply, 4, 2, NULL, &result);
+    if (!has_consumed && !has_preedit && !has_result && !field(reply, 13, 2, NULL, &value))
+        return 0;
+    if (has_result && (!field(result, 2, 2, NULL, &value) || !value.size)) return 0;
+    if (has_preedit && (!field(preedit, 0, 0, NULL, NULL) ||
+        !field(preedit, 1, 0, &cursor, NULL) || !field(preedit, 2, 3, NULL, &segment))) return 0;
     int has_candidates = field(reply, 14, 2, NULL, &list);
     if (has_candidates)
     {
@@ -238,7 +245,7 @@ static void emit_state(struct bytes reply)
     printf("state %u %llu %lld %llu\n", (unsigned)(consumed != 0),
            (unsigned long long)cursor, focus == UINT64_MAX ? -1LL : (long long)focus,
            (unsigned long long)category);
-    if (field(reply, 4, 2, NULL, &result) && field(result, 2, 2, NULL, &value))
+    if (has_result)
     {
         fputs("commit ", stdout);
         hex(value);
@@ -248,7 +255,7 @@ static void emit_state(struct bytes reply)
         while (next_field(&preedit, 2, 3, NULL, &segment))
         {
             uint64_t annotation = 0;
-            if (!field(segment, 4, 2, NULL, &value)) continue;
+            if (!field(segment, 4, 2, NULL, &value)) return 0;
             field(segment, 3, 0, &annotation, NULL);
             printf("segment %llu ", (unsigned long long)annotation);
             hex(value);
@@ -266,6 +273,7 @@ static void emit_state(struct bytes reply)
         }
     puts(".");
     fflush(stdout);
+    return 1;
 }
 
 enum { RESPONSE_SIZE = 65536, HISTORY_LIMIT = 128 };
@@ -468,7 +476,10 @@ static int interactive(const wchar_t *pipe, uint64_t *session, const wchar_t *pa
                 previous.size = reply.size;
             }
         }
-        emit_state(reply);
+        if (!emit_state(reply)) {
+            fputs("Invalid Converter output\n", stderr);
+            return 1;
+        }
         if (!composing && !end_session(pipe, session)) return 1;
     }
 }

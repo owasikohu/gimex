@@ -25,12 +25,7 @@ Wine の導入先と変換履歴はボリューム `gimex-data` に残ります�
 
 ## 更新
 
-```sh
-git pull --ff-only
-docker compose up --build
-```
-
-以前の `./run.sh` で起動中なら先に Ctrl+C で停止します。既存の `gimex-data` を再利用でき、MSI の再指定は不要です。`./run.sh` と `./run.sh --download` も互換用に残しています。
+[既存のボリュームを引き継いで更新する](update.md#docker-compose) を参照してください。旧 `./run.sh` からも移行できます。同じボリュームを使うデモは同時に起動できません。
 
 ## ポートを変える
 

@@ -23,7 +23,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     WINEDEBUG=-all
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl mawk wine wine64 \
+        ca-certificates curl mawk util-linux wine wine64 \
         fcitx5 fcitx5-frontend-gtk3 xvfb x11vnc novnc openbox mousepad \
         dbus-x11 fonts-noto-cjk locales procps \
     && sed -i 's/^# *ja_JP.UTF-8/ja_JP.UTF-8/' /etc/locale.gen \

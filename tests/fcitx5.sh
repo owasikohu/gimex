@@ -26,6 +26,20 @@ export GIMEX_LAUNCHER="$work/slow-start" GIMEX_TEST_CLI="$1"
 cat > "$GIMEX_LAUNCHER" <<'LAUNCH'
 #!/bin/sh
 if [ -f "$GIMEX_LAUNCHER.fail" ]; then exit 1; fi
+if [ -f "$GIMEX_LAUNCHER.broken" ]; then
+    echo ready
+    read -r request
+    printf 'state 1 1 -1 2\nsegment 1\n.\n'
+    exit 0
+fi
+if [ -f "$GIMEX_LAUNCHER.idle" ]; then
+    echo ready
+    read -r request
+    printf 'state 1 0 -1 0\ncommit 63\n.\n'
+    while read -r request; do :; done
+    touch "$GIMEX_LAUNCHER.closed"
+    exit 0
+fi
 if [ -f "$GIMEX_LAUNCHER.drop" ]; then
     echo ready
     read -r request

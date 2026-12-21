@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 version=3.35.6350.0
+pinned=7ccfa2691dd57c3b63c76815f3a95b9706ab3acad574c0124faf198e4cab619d
 dir=$(mktemp -d)
 trap 'rm -rf -- "$dir"' EXIT
 
@@ -34,7 +35,11 @@ END {
     exit 1
 }
 read -r url hash < "$dir/info"
+[ "$hash" = "$pinned" ] || {
+    echo "WinGet の SHA-256 が gimex の固定値と一致しません" >&2
+    exit 1
+}
 echo "Google から MSI を取得中…" >&2
 fetch "$url" > "$dir/google.msi"
 (cd "$dir" && printf '%s  google.msi\n' "$hash" | sha256sum -c -)
-"$1" setup --repair --prefix "$2" --installer "$dir/google.msi"
+mv -- "$dir/google.msi" "$1"

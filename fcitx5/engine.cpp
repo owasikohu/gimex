@@ -7,6 +7,7 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/instance.h>
 #include <fcitx-utils/key.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx-utils/event.h>
 
 #include <cerrno>
@@ -194,6 +195,8 @@ std::string decode(const std::string &hex) {
         };
         result.push_back(static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1])));
     }
+    if (result.find('\0') != std::string::npos || !fcitx::utf8::validate(result))
+        throw std::runtime_error("変換結果の文字コードが不正です");
     return result;
 }
 
@@ -281,6 +284,11 @@ public:
             session->clearComposition();
             session->retryUsed = false;
             session->needsReset = true;
+            // Reuse the response timer only when there is no pending command.
+            if (event.type() == fcitx::EventType::InputContextFocusOut) {
+                session->timeout->setNextInterval(5000000);
+                session->timeout->setOneShot();
+            }
             session->notice->setEnabled(false);
         } else {
             session->close();
@@ -382,12 +390,20 @@ private:
     }
 
     void connect(fcitx::InputContext *context, Session *session) {
-        if (session->connected() || (session->retry && session->retry->isEnabled())) return;
+        if (session->connected()) {
+            if (session->needsReset && !session->busy) session->timeout->setEnabled(false);
+            return;
+        }
+        if (session->retry && session->retry->isEnabled()) return;
         int fd = session->start();
         session->timeout = loop_.addTimeEvent(CLOCK_MONOTONIC,
             session->recovering ? session->recoveryDeadline : fcitx::now(CLOCK_MONOTONIC) + 15000000, 1000,
             [this, context, session](auto *, uint64_t) {
-                failed(context, session, "変換エンジンが応答しません");
+                if (session->needsReset && !session->busy) {
+                    if (!context->hasFocus()) session->close();
+                } else {
+                    failed(context, session, "変換エンジンが応答しません");
+                }
                 return true;
             });
         session->notice = loop_.addTimeEvent(CLOCK_MONOTONIC, 0, 1000,
@@ -522,9 +538,11 @@ private:
             const unsigned modifiers = key.states().test(fcitx::KeyState::Shift) ? 4 : 0;
             // Resolve against the previous reply, even when Space and a digit
             // arrived together before Wine finished starting.
-            if (!modifiers && session->focus >= 0 &&
-                key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9) {
-                size_t index = session->focus / 9 * 9 + key.sym() - FcitxKey_1;
+            const bool keypad = key.sym() >= FcitxKey_KP_1 && key.sym() <= FcitxKey_KP_9;
+            if (!modifiers && session->focus >= 0 && (keypad ||
+                (key.sym() >= FcitxKey_1 && key.sym() <= FcitxKey_9))) {
+                size_t index = session->focus / 9 * 9 + key.sym() -
+                               (keypad ? FcitxKey_KP_1 : FcitxKey_1);
                 if (index < session->candidates.size()) {
                     session->writeCommand("select " + std::to_string(session->candidates[index]));
                     return;
@@ -574,8 +592,13 @@ private:
             int id;
             tokens >> kind;
             if (kind == ".") break;
-            if (kind == "state") hasState = bool(tokens >> consumed >> cursor >> focus >> category);
-            else if (kind == "commit" && tokens >> value) committed = decode(value);
+            if (!hasState && kind != "state") throw std::runtime_error("変換状態がありません");
+            if (kind == "state" && !hasState) {
+                if (!(tokens >> consumed >> cursor >> focus >> category) || cursor < 0 || focus < -1)
+                    throw std::runtime_error("変換状態が不正です");
+                hasState = true;
+            }
+            else if (kind == "commit" && committed.empty() && tokens >> value) committed = decode(value);
             else if (kind == "segment" && tokens >> id >> value) {
                 auto segment = decode(value);
                 text += segment;
@@ -587,7 +610,12 @@ private:
                 session->candidates.push_back(id);
                 list->append<Candidate>(decode(value), id, [this](auto *ic, int candidate) {
                     auto *active = ic->propertyFor(&factory_);
-                    if (!ic->hasFocus() || sensitive(ic) || !active->ready || !active->pending.empty()) return;
+                    if (!ic->hasFocus() || sensitive(ic)) return;
+                    if (!active->ready || active->busy || !active->pending.empty()) {
+                        ic->inputPanel().setAuxDown(fcitx::Text("変換処理中です。候補を選び直してください"));
+                        update(ic);
+                        return;
+                    }
                     active->pending.push_back({std::nullopt, "select " + std::to_string(candidate)});
                     try {
                         dispatch(ic, active);
@@ -595,7 +623,10 @@ private:
                         failed(ic, active, error.what());
                     }
                 });
+            } else {
+                throw std::runtime_error("変換結果の行が不正です");
             }
+            if (tokens >> value) throw std::runtime_error("変換結果に余分なデータがあります");
         }
 
         if (!hasState) throw std::runtime_error("変換状態が不正です");

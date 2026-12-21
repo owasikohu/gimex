@@ -3,6 +3,8 @@ set -euo pipefail
 
 mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.local/share/gimex"
 chmod 700 "$XDG_RUNTIME_DIR"
+exec 9>"$HOME/.local/share/gimex/demo.lock"
+flock -n 9 || { echo "同じボリュームでデモが稼働中です。先に停止してください" >&2; exit 1; }
 ready="$XDG_RUNTIME_DIR/ready"
 shutdown() {
     rm -f "$ready"

@@ -14,7 +14,7 @@ test "$XMODIFIERS" = '@im=none'
 test -z "${WAYLAND_DISPLAY:-}"
 test "$WINEPREFIX" = "$GIMEX_PREFIX"
 case "$1" in
-    --version) echo wine-11 ;;
+    --version) echo "${WINE_TEST:-wine-11.0 (Debian)}" ;;
     wineboot) touch "$WINEPREFIX/system.reg" ;;
     winecfg) test "$3" = win10 ;;
     winepath) printf '%s\r\n' "$3" ;;
@@ -40,7 +40,26 @@ case "$1" in
 esac
 MOCK
 chmod +x "$GIMEX_WINE"
-export PATH="$work:$PATH"
+# Let the real checksum tool verify the fixture bytes in place of the 47 MB MSI.
+export PIN=7ccfa2691dd57c3b63c76815f3a95b9706ab3acad574c0124faf198e4cab619d
+export REAL_SHA=$(command -v sha256sum)
+cat > "$work/sha256sum" <<'MOCK'
+#!/bin/sh
+set -eu
+if [ "${1:-}" = -c ]; then
+    read -r hash name
+    test "$hash" = "$PIN"
+    printf 'test' | "$REAL_SHA" | sed "s/  -$/  $name/" | "$REAL_SHA" -c -
+else
+    exec "$REAL_SHA" "$@"
+fi
+MOCK
+cat > "$work/wineserver" <<'MOCK'
+#!/bin/sh
+test "$1" = -w && test -z "${SERVER_BUSY:-}"
+MOCK
+chmod +x "$work/sha256sum" "$work/wineserver"
+export WINESERVER="$work/wineserver" PATH="$work:$PATH"
 cat > "$work/curl" <<'MOCK'
 #!/bin/sh
 set -eu
@@ -57,7 +76,7 @@ Installers:
   InstallerUrl: https://example.org/x86.msi
 - Architecture: x64
   InstallerUrl: https://${HOST_TEST:-dl.google.com}/release2/misc/test/GoogleJapaneseInput64-3.35.6350.0.msi
-  InstallerSha256: $(printf test | sha256sum | cut -c1-64)
+  InstallerSha256: ${HASH_TEST:-$PIN}
 YAML
         ;;
     *.msi) printf '%s' "${MSI_TEST:-test}" ;;
@@ -78,7 +97,10 @@ expect_failure "$cli" convert 123
 expect_failure "$cli" session
 touch "$work/setup.exe"
 expect_failure "$cli" setup --installer "$work/setup.exe"
-test ! -e "$GIMEX_TEST_LOG"
+WINE_TEST=wine-10.19 expect_failure "$cli" setup
+grep -q 'Wine 11' "$work/error"
+WINE_TEST=unknown expect_failure "$cli" setup
+if grep -Eq '^(wineboot|fetch)' "$GIMEX_TEST_LOG"; then exit 1; fi
 touch "$work/日本語 入力.MSI"
 "$cli" setup --installer "$work/日本語 入力.MSI"
 "$cli" setup --installer "$work/日本語 入力.MSI"
@@ -94,15 +116,31 @@ export GIMEX_PREFIX="$work/auto"
 HOST_TEST=example.org expect_failure "$cli" setup
 test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 1
 MSI_TEST=corrupt expect_failure "$cli" setup
-test ! -e "$GIMEX_PREFIX"
+test ! -e "$GIMEX_PREFIX/system.reg"
+HASH_TEST=$(printf test | sha256sum | cut -c1-64) expect_failure "$cli" setup
+grep -q '固定値' "$work/error"
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 4
 "$cli" setup
 "$cli" setup
-test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 5
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 6
 test "$(grep -c '^msiexec ' "$GIMEX_TEST_LOG")" = 2
 dir="$GIMEX_PREFIX/drive_c/Program Files/Google/Google Japanese Input"
 rm "$dir/GoogleIMEJaConverter.exe"
 "$cli" setup --installer "$work/日本語 入力.MSI"
 test -f "$dir/GoogleIMEJaConverter.exe"
 "$cli" setup --repair
-test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 7
+test "$(grep -c '^fetch' "$GIMEX_TEST_LOG")" = 8
 test "$(grep -c '^msiexec .*REINSTALLMODE=amus' "$GIMEX_TEST_LOG")" = 4
+test -z "$(find "$GIMEX_PREFIX" -name google.msi -print)"
+SERVER_BUSY=1 expect_failure "$cli" setup --repair
+grep -q 'Wine の停止' "$work/error"
+(
+    flock -s 9
+    "$cli" warmup
+    expect_failure "$cli" setup --repair
+    grep -q '使用中' "$work/error"
+    flock -x 9
+    expect_failure "$cli" warmup
+    expect_failure "$cli" install --installer "$work/日本語 入力.MSI"
+) 9<"$GIMEX_PREFIX"
+test "$(grep -c '^msiexec ' "$GIMEX_TEST_LOG")" = 4
