@@ -276,7 +276,11 @@ static int emit_state(struct bytes reply)
     return 1;
 }
 
-enum { RESPONSE_SIZE = 65536, HISTORY_LIMIT = 128 };
+// "えもじ" yields over 1,700 candidates. CallNamedPipeW cannot retry
+// truncated responses without repeating the key. Keep large buffers off
+// the Wine stack. CLI and interactive mode are mutually exclusive.
+enum { RESPONSE_SIZE = 1024 * 1024, HISTORY_LIMIT = 128 };
+static unsigned char response[RESPONSE_SIZE];
 
 struct action {
     unsigned command, nested, type, key;
@@ -302,20 +306,20 @@ static int parse_action(const char *line, struct action *a)
 
 static int begin_session(const wchar_t *pipe, uint64_t *session)
 {
-    unsigned char response[RESPONSE_SIZE];
+    unsigned char control[65536];
     struct bytes reply;
     *session = 0;
-    return call(pipe, 1, 0, 0, 0, 0, 0, response, sizeof(response), &reply) &&
+    return call(pipe, 1, 0, 0, 0, 0, 0, control, sizeof(control), &reply) &&
            field(reply, 1, 0, session, NULL) && *session &&
-           call(pipe, 5, *session, 4, 1, 22, 1, response, sizeof(response), &reply);
+           call(pipe, 5, *session, 4, 1, 22, 1, control, sizeof(control), &reply);
 }
 
 static int end_session(const wchar_t *pipe, uint64_t *session)
 {
-    unsigned char response[RESPONSE_SIZE];
+    unsigned char control[65536];
     struct bytes reply;
     if (!*session) return 1;
-    if (!call(pipe, 2, *session, 0, 0, 0, 0, response, sizeof(response), &reply)) return 0;
+    if (!call(pipe, 2, *session, 0, 0, 0, 0, control, sizeof(control), &reply)) return 0;
     *session = 0;
     return 1;
 }
@@ -362,6 +366,12 @@ static VOID CALLBACK release_idle(PVOID data, BOOLEAN fired)
     (void)fired;
     struct lease *lease = data;
     if (!end_session(lease->pipe, lease->session)) lease->failed = 1;
+    // The input thread is blocked in fgets. Tell Fcitx now, before the
+    // next keystroke. No response can be emitted until the timers join.
+    if (lease->failed) {
+        puts("offline");
+        fflush(stdout);
+    }
 }
 
 static VOID CALLBACK refresh_idle(PVOID data, BOOLEAN fired)
@@ -378,7 +388,7 @@ static int interactive(const wchar_t *pipe, uint64_t *session, const wchar_t *pa
     struct lease lease = {pipe, session, path, written, 0};
     ULONGLONG cleanup = next_cleanup(written);
     int replayable = 1;
-    unsigned char response[RESPONSE_SIZE], snapshot[RESPONSE_SIZE];
+    static unsigned char snapshot[RESPONSE_SIZE];
     struct bytes reply, previous = {snapshot, 0};
     struct action history[HISTORY_LIMIT], action;
     size_t count = 0;
@@ -427,6 +437,11 @@ static int interactive(const wchar_t *pipe, uint64_t *session, const wchar_t *pa
                 cleanup += CLEANUP_MS;
             }
         }
+        // Fcitx handles direct input locally. Finish any composition before
+        // switching. Command 23 does not return a normal conversion frame.
+        if (action.command == 5 && action.key == 23)
+            action = (count || !replayable) ? (struct action){3, 3, 3, 5, 0}
+                                            : (struct action){5, 4, 1, 10, 0};
         if (action.command == 5 && action.key == 10) count = 0; // reset
         int restore = !*session;
         if (restore && !begin_session(pipe, session)) return 1;
@@ -487,7 +502,7 @@ static int interactive(const wchar_t *pipe, uint64_t *session, const wchar_t *pa
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t path[1024], pipe[128];
-    unsigned char record[2096], response[65536];
+    unsigned char record[2096];
     struct bytes key, reply, result, value;
     DWORD length;
     uint64_t session;

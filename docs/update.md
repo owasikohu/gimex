@@ -1,6 +1,8 @@
-# v0.3.3 への更新
+# v0.3.4 への更新
 
 [README](../README.md) · [Docker](docker.md) · [デスクトップ](desktop.md)
+
+v0.3.4 では初回接続の再試行、待機中の切断通知、大量の候補がある「えもじ」の変換、直接入力への切り替えを改善しました。Fcitx5 アドオンと Wine 側のクライアントを一緒に更新してください。
 
 **v0.3 系を使っている場合、Google 日本語入力の再インストールは不要です。** 入力中の文字を確定し、今と同じ方法で gimex を更新します。既存の Wine prefix と Fcitx5 の設定をそのまま使います。Google 日本語入力本体のバージョンは変わりません。
 
@@ -29,10 +31,10 @@ docker compose exec gimex gimex convert nihongo
 
 ## deb パッケージ
 
-GitHub にログインし、[v0.3.3 の CI](https://github.com/owasikohu/gimex/actions/workflows/ci.yml?query=branch%3Av0.3.3) の成功した実行から **Artifacts → gimex-amd64** をダウンロードします。ZIP を展開したディレクトリで実行します。
+GitHub にログインし、[v0.3.4 の CI](https://github.com/owasikohu/gimex/actions/workflows/ci.yml?query=branch%3Av0.3.4) の成功した実行から **Artifacts → gimex-amd64** をダウンロードします。ZIP を展開したディレクトリで実行します。
 
 ```sh
-sudo apt install ./gimex_0.3.3_amd64.deb
+sudo apt install ./gimex_0.3.4_amd64.deb
 fcitx5 -rd
 gimex --version
 gimex convert nihongo
@@ -61,8 +63,8 @@ gimex convert nihongo
 
 ## バージョンの確認とトラブル対応
 
-- **特定の版に固定したい**　上の Git 手順の `git switch main` と `git pull --ff-only` を `git fetch origin tag v0.3.3` と `git switch --detach v0.3.3` に置き換えます。通常の更新に戻すときは `git switch main` から再開します。
-- **成功の目安**　`gimex --version` が `gimex 0.3.3`（main はそれ以降の場合あり）を表示し、エディタで `nihongo` → Space → Enter が使えます。学習履歴によって第一候補は変わります。
+- **特定の版に固定したい**　上の Git 手順の `git switch main` と `git pull --ff-only` を `git fetch origin tag v0.3.4` と `git switch --detach v0.3.4` に置き換えます。通常の更新に戻すときは `git switch main` から再開します。
+- **成功の目安**　`gimex --version` が `gimex 0.3.4`（main はそれ以降の場合あり）を表示し、エディタで `nihongo` → Space → Enter が使えます。学習履歴によって第一候補は変わります。
 - **古い版が表示される**　`type -a gimex` と `GIMEX_LAUNCHER`、`FCITX_ADDON_DIRS` を確認してください。ユーザー領域とシステム領域の両方に導入していると、古い CLI やアドオンが優先される場合があります。
 - **変換できない**　以前と同じユーザー、`GIMEX_PREFIX`、`XDG_DATA_HOME` を使っているか確認します。新しい場所に初期化する前に、元の prefix を確認してください。デスクトップでは `wine --version` と `gimex setup` で診断できます。Docker は [ログと修復手順](docker.md#導入に失敗した場合の修復) を参照してください。
 - **v0.2 以前**　IBus 版からの自動移行はありません。[Fcitx5 の導入手順](desktop.md) に沿って設定し、旧アドオンとの重複に注意してください。

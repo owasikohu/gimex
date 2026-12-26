@@ -8,10 +8,10 @@
 
 ## 1. gimex をインストールする
 
-Debian 系では GitHub にログインし、[CI](https://github.com/owasikohu/gimex/actions/workflows/ci.yml) で `v0.3.3` の成功した実行を開きます。**Artifacts** から `gimex-amd64` をダウンロードして展開し、deb があるディレクトリで実行してください。
+Debian 系では GitHub にログインし、[CI](https://github.com/owasikohu/gimex/actions/workflows/ci.yml) で `v0.3.4` の成功した実行を開きます。**Artifacts** から `gimex-amd64` をダウンロードして展開し、deb があるディレクトリで実行してください。
 
 ```sh
-sudo apt install ./gimex_0.3.3_amd64.deb
+sudo apt install ./gimex_0.3.4_amd64.deb
 ```
 
 ## 2. Google 日本語入力をセットアップする

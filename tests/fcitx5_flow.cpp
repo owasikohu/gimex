@@ -24,7 +24,7 @@ struct Signals {
     std::vector<std::string> commits, preedits;
     std::vector<unsigned> forwarded;
     bool prediction = false;
-    unsigned japaneseKey = 0;
+    unsigned japaneseKey = 0, emojiKey = 0;
 };
 
 void signal(GDBusConnection *, const char *, const char *, const char *, const char *member,
@@ -60,6 +60,7 @@ void signal(GDBusConnection *, const char *, const char *, const char *, const c
         for (size_t i = 0; i < count && i < 9; ++i) {
             const char *label, *text;
             g_variant_get_child(candidates.get(), i, "(&s&s)", &label, &text);
+            if (std::string(text) == "絵文字") events.emojiKey = '1' + i;
             if (std::string(text) == "日本語") events.japaneseKey = '1' + i;
         }
     }
@@ -138,6 +139,11 @@ int main() try {
     require(press(0xffb0 + events.japaneseKey - '0'), "keypad shortcut rejected");
     waitFor([&] { return events.commits.size() == 3; }, "keypad selection failed");
     require(events.commits.back() == "日本語", "wrong keypad candidate");
+    type("emoji ");
+    waitFor([&] { return events.emojiKey; }, "large emoji conversion list missing");
+    require(press(events.emojiKey), "emoji conversion selection rejected");
+    waitFor([&] { return events.commits.size() == 4; }, "emoji conversion failed");
+    require(events.commits.back() == "絵文字", "wrong emoji candidate committed");
     std::string launcher = std::getenv("GIMEX_LAUNCHER");
     std::ofstream(launcher + ".fail").close();
     action("Reset");
@@ -148,13 +154,24 @@ int main() try {
     require(!press('a'), "password key intercepted");
     capabilities(normal);
 
-    type("x");
-    waitFor([&] { return !events.forwarded.empty(); }, "key lost after failed start");
-    require(events.forwarded.back() == 'x', "wrong key forwarded");
+    type("a x");
+    waitFor([&] { return events.forwarded.size() >= 3; }, "key lost after failed start");
+    require(events.forwarded == std::vector<unsigned>{'a',' ','x'}, "fallback lost spacing");
     std::filesystem::remove(launcher + ".fail");
+    std::ofstream(launcher + ".once").close();
     type("i");
     require(press(0xff0d), "Return rejected");
     waitFor([&] { return events.commits.back() == "い"; }, "reconnect failed");
+
+    require(std::filesystem::exists(launcher + ".retried"), "startup failure not exercised");
+    type("a");
+    require(press(0xff2a), "direct toggle rejected");
+    waitFor([&] { return events.commits.back() == "あ"; }, "toggle lost text");
+    require(!press('x'), "direct mode intercepted text");
+    require(press(0xff2a), "hiragana toggle rejected");
+    type("u");
+    require(press(0xff0d), "Return rejected after toggle");
+    waitFor([&] { return events.commits.back() == "う"; }, "hiragana mode not restored");
 
     auto disconnect = [&] {
         capabilities(8);
@@ -168,7 +185,7 @@ int main() try {
     require(press(0xff0d), "queued Return rejected");
     waitFor([&] { return events.commits.size() > count; }, "dropped session did not recover");
     require(events.commits.back() == "あい" && events.commits.size() == count + 1 &&
-            events.forwarded.size() == 1, "replay lost or duplicated input");
+            events.forwarded.size() == 3, "replay lost or duplicated input");
 
     std::filesystem::remove(launcher + ".retry");
     disconnect();
@@ -190,7 +207,7 @@ int main() try {
         require(press(key), "edit key rejected");
         type("z"); // A printable key signals that fallback has finished.
         waitFor([&] { return events.forwarded.back() == 'z'; }, "fallback lost printable key");
-        require(events.forwarded.size() == 2, "edit key escaped to application");
+        require(events.forwarded.size() == 4, "edit key escaped to application");
         require(events.commits.size() == before + (key == 0xff08), "unexpected fallback commit");
         events.forwarded.pop_back();
         std::filesystem::remove(launcher + ".fail");
@@ -205,7 +222,7 @@ int main() try {
     action("SetCursorRect", g_variant_new("(iiii)", 1, 1, 1, 1));
     require(Clock::now() - start < 200ms, "slow reply blocked Fcitx");
     waitFor([&] { return events.commits.back() == "x"; }, "delayed reply lost");
-    require(events.commits.size() == count + 1 && events.forwarded.size() == 1,
+    require(events.commits.size() == count + 1 && events.forwarded.size() == 3,
             "duplicate commit or unexpected forwarded key");
     std::filesystem::remove(launcher + ".delay");
     disconnect();
@@ -217,6 +234,13 @@ int main() try {
     std::ofstream(launcher + ".idle").close();
     type("c");
     waitFor([&] { return events.commits.back() == "c"; }, "idle test not ready");
+    std::ofstream(launcher + ".expired").close();
+    waitFor([&] { return std::filesystem::exists(launcher + ".restored"); },
+            "idle failure was not handled before the next key");
+    const auto beforeResume = events.commits.size();
+    type("d");
+    waitFor([&] { return events.commits.back() == "d"; }, "first key after idle lost");
+    require(events.commits.size() == beforeResume + 1, "duplicate commit after idle");
     action("FocusOut");
     waitFor([&] { return std::filesystem::exists(launcher + ".closed"); },
             "client stayed open after focus out");

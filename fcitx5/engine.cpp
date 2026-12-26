@@ -75,7 +75,7 @@ public:
     std::vector<std::string> history;
     std::string preedit, lastFrame, inFlight;
     size_t replayed = 0;
-    uint64_t recoveryDeadline = 0;
+    uint64_t recoveryDeadline = 0, startupDeadline = 0;
     int lastCursor = 0;
     bool replayable = true, recovering = false, needsReset = false;
     bool retryUsed = false;
@@ -319,12 +319,12 @@ public:
                 sym != FcitxKey_space && sym != FcitxKey_Henkan && sym != FcitxKey_Muhenkan &&
                 sym != FcitxKey_Hiragana && sym != FcitxKey_Hiragana_Katakana) return;
         }
-        if (session->pending.size() >= 128) {
+        event.filterAndAccept();
+        session->pending.push_back({key, {}});
+        if (session->pending.size() > 128) {
             fallback(context, session, "入力待ちが上限に達しました");
             return;
         }
-        event.filterAndAccept();
-        session->pending.push_back({key, {}});
         try {
             connect(context, session);
             if (!session->ready && !session->recovering && session->pending.size() == 1) {
@@ -351,27 +351,39 @@ private:
         if (!cancel && !text.empty()) context->commitString(text);
         for (const auto &request : pending) {
             if (sensitive(context) || !context->hasFocus()) break;
-            if (request.key && !specialKey(request.key->sym()) &&
+            if (request.key && (!specialKey(request.key->sym()) || request.key->sym() == FcitxKey_space) &&
                 fcitx::Key::keySymToUnicode(request.key->sym()) >= 32)
                 context->forwardKey(*request.key);
         }
     }
 
-    void failed(fcitx::InputContext *context, Session *session, const char *reason) {
+    void failed(fcitx::InputContext *context, Session *session, const char *reason,
+                bool idleFailure = false) {
+        const bool silent = session->pending.empty() && session->preedit.empty();
         if (!context->hasFocus() || sensitive(context) ||
-            (session->pending.empty() && session->preedit.empty())) {
+            (silent && (!idleFailure || session->retryUsed || session->direct))) {
             session->close();
             return;
         }
-        if (!session->ready || session->retryUsed || !session->replayable || session->direct) {
+        if (session->retryUsed || !session->replayable || session->direct) {
+            fallback(context, session, reason);
+            return;
+        }
+        // Before ready no command has been sent. Keep the original startup
+        // deadline so a failed launch cannot double the wait.
+        const bool starting = !session->ready;
+        const auto now = fcitx::now(CLOCK_MONOTONIC);
+        if (starting && session->startupDeadline <= now + 50000) {
             fallback(context, session, reason);
             return;
         }
         session->disconnect();
         session->recovering = session->retryUsed = true;
-        session->recoveryDeadline = fcitx::now(CLOCK_MONOTONIC) + 5000000;
-        context->inputPanel().setAuxDown(fcitx::Text("再接続中…"));
-        update(context);
+        session->recoveryDeadline = starting ? session->startupDeadline : now + 5000000;
+        if (!silent) {
+            context->inputPanel().setAuxDown(fcitx::Text("再接続中…"));
+            update(context);
+        }
         // Leave the failing reader/timeout callback before replacing it.
         session->retry = loop_.addTimeEvent(CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + 50000,
             1000, [this, context, session](auto *source, uint64_t) {
@@ -395,9 +407,11 @@ private:
             return;
         }
         if (session->retry && session->retry->isEnabled()) return;
+        if (!session->recovering)
+            session->startupDeadline = fcitx::now(CLOCK_MONOTONIC) + 15000000;
         int fd = session->start();
         session->timeout = loop_.addTimeEvent(CLOCK_MONOTONIC,
-            session->recovering ? session->recoveryDeadline : fcitx::now(CLOCK_MONOTONIC) + 15000000, 1000,
+            session->recovering ? session->recoveryDeadline : session->startupDeadline, 1000,
             [this, context, session](auto *, uint64_t) {
                 if (session->needsReset && !session->busy) {
                     if (!context->hasFocus()) session->close();
@@ -442,8 +456,16 @@ private:
         if (n <= 0) throw std::runtime_error("接続が切れました。gimex setup で確認してください");
         auto &buffer = session->buffer;
         buffer.append(chunk, static_cast<size_t>(n));
-        if (buffer.size() > 262144) throw std::runtime_error("変換結果が大きすぎます");
+        if (buffer.size() > 4 * 1024 * 1024) throw std::runtime_error("変換結果が大きすぎます");
         if (buffer.back() != '\n') return;
+        if (session->ready && (buffer == "offline\n" || buffer == "offline\r\n")) {
+            if (session->direct && session->pending.empty()) {
+                session->disconnect(); // preserve direct mode until the next toggle
+                return;
+            }
+            failed(context, session, "待機中に接続が切れました", true);
+            return;
+        }
         if (!session->ready) {
             if (buffer != "ready\n" && buffer != "ready\r\n")
                 throw std::runtime_error("起動応答が不正です");
@@ -451,6 +473,7 @@ private:
             session->timeout->setEnabled(false);
             session->notice->setEnabled(false);
             if (session->history.empty()) {
+                if (session->pending.empty()) session->recovering = false;
                 context->inputPanel().reset();
                 update(context);
             }
