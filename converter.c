@@ -601,7 +601,27 @@ int wmain(int argc, wchar_t **argv)
         if (!call(pipe, 3, session, 3, 3, 5, 0, response, sizeof(response), &reply)) goto done;
     if (field(reply, 4, 2, NULL, &result) && field(result, 2, 2, NULL, &value))
     {
-        printf("%.*s\n", (int)value.size, value.data);
+        // Bypass Wine's byte-wise console code page conversion. Redirected
+        // output remains UTF-8, including the Fcitx-independent CLI pipeline.
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD mode, written;
+        if (GetConsoleMode(out, &mode))
+        {
+            int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                        (const char *)value.data, (int)value.size, NULL, 0);
+            if (!n) goto done;
+            wchar_t *text = malloc((n + 2) * sizeof(*text));
+            if (!text) goto done;
+            int converted = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                                (const char *)value.data, (int)value.size, text, n);
+            text[n] = L'\r';
+            text[n + 1] = L'\n';
+            BOOL ok = converted == n && WriteConsoleW(out, text, n + 2, &written, NULL)
+                      && written == (DWORD)n + 2;
+            free(text);
+            if (!ok) goto done;
+        }
+        else if (printf("%.*s\n", (int)value.size, value.data) < 0) goto done;
         status = 0;
     }
     else fputs("Converter did not return committed text\n", stderr);
